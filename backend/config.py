@@ -136,6 +136,12 @@ class WKNNConfig:
     min_scan_networks: int = 1
     skip_repeated_scans: bool = True
 
+    # Una huella de calibración con menos redes no identifica el sitio y se rechaza. En campo, un
+    # móvil sin permiso de ubicación subió dos veces Hall_10 con 0 redes y hubo que borrarlo a
+    # mano. El punto más pobre válido de la prueba (RP_S303_Door_1) tenía 4; el mínimo se deja en
+    # 1 porque las pruebas sintéticas calibran con una o dos redes.
+    min_calibration_networks: int = 1
+
 
 @dataclass(frozen=True)
 class AttendanceConfig:

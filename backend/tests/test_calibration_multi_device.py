@@ -11,10 +11,12 @@ from fastapi import HTTPException
 from backend.api.routes_calibration import (
     CalibrationUploadModel,
     delete_device_contribution,
+    get_calibration_grid,
     record_calibration_point,
 )
 from backend.domain.building_models import create_building_graph
 from backend.domain.fingerprint import LEGACY_DEVICE_ID, RadioMapEntry, merge_contributions
+from backend.domain.mapping_grid import build_grid
 from backend.tests.helpers import IsolatedAppStateMixin
 
 AP1, AP2, AP3 = "aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02", "aa:bb:cc:dd:ee:03"
@@ -136,6 +138,51 @@ class TestRecordEndpoint(IsolatedAppStateMixin, unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx:
             delete_device_contribution("RP_P3_Hall_5", "Z", repo=self.radio_map_repo)
         self.assertEqual(ctx.exception.status_code, 404)
+
+    def test_empty_fingerprint_is_rejected(self):
+        """Caso de campo: el CPH2579 sin permiso de ubicación subió Hall_10 con 0 redes."""
+        with self.assertRaises(HTTPException) as ctx:
+            self._record("CPH2579", {})
+        self.assertEqual(ctx.exception.status_code, 422)
+        self.assertIn("ubicación", ctx.exception.detail)
+        self.assertIsNone(self._entry())
+
+
+class TestCalibrationGrid(IsolatedAppStateMixin, unittest.TestCase):
+    """La lista de puntos que la app ofrece al calibrador, en vez de teclear ID y coordenadas."""
+
+    def _record(self, rp_id, x, y):
+        payload = CalibrationUploadModel(rp_id=rp_id, floor_number=3, x=x, y=y, label=rp_id,
+                                         rssi_means={AP1: -60.0}, device_id="A")
+        record_calibration_point(payload, repo=self.radio_map_repo)
+
+    def _grid(self):
+        return {p["rp_id"]: p for p in get_calibration_grid(floor=3, repo=self.radio_map_repo)}
+
+    def test_grid_marks_what_is_already_calibrated(self):
+        grid = self._grid()
+        first_id = next(iter(grid))
+        self.assertFalse(grid[first_id]["calibrated"])
+        point = grid[first_id]
+        self._record(first_id, point["x"], point["y"])
+        grid = self._grid()
+        self.assertTrue(grid[first_id]["calibrated"])
+        self.assertEqual((grid[first_id]["devices"], grid[first_id]["networks"]), (1, 1))
+
+    def test_points_outside_the_grid_are_listed_after_it(self):
+        self._record("RP_P3_Hall_Estar", 28.1, -0.965)
+        points = get_calibration_grid(floor=3, repo=self.radio_map_repo)
+        self.assertEqual(points[-1]["rp_id"], "RP_P3_Hall_Estar")
+        self.assertFalse(points[-1]["in_grid"])
+        self.assertTrue(points[-1]["calibrated"])
+
+    def test_epcc_grid_has_both_doors_of_each_room(self):
+        """Las puertas salen del plano de señalización 1:100, ya no del eje del aula (19.58)."""
+        grid = {rp_id: (pos.x, pos.y) for rp_id, pos, _ in build_grid(3, "epcc")}
+        self.assertEqual(grid["RP_S303_Door_1"], (16.9, 0.0))
+        self.assertEqual(grid["RP_S303_Door_2"], (22.62, 0.0))
+        self.assertEqual(grid["RP_S301_Door_1"], (0.91, 0.0))
+        self.assertNotIn("RP_S303_Door", grid)
 
 
 if __name__ == "__main__":

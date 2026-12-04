@@ -6,13 +6,14 @@ import os
 import shutil
 import threading
 import time
-from fastapi import APIRouter, HTTPException, Depends, status
+from fastapi import APIRouter, HTTPException, Depends, Query, status
 from .security import require_admin
 from pydantic import BaseModel, Field
 from typing import List, Dict, Optional, Any
 from ..domain.building import Point2D
 from ..domain.fingerprint import ReferencePoint, RadioMapEntry
 from ..domain.graph import resolve_rp_room_id
+from ..domain.mapping_grid import build_grid
 from ..repositories.base import IRadioMapRepository
 
 router = APIRouter(prefix="/api/v1/calibration", tags=["Calibration"])
@@ -54,6 +55,17 @@ def record_calibration_point(
     sustituye. Con `replace` se descartan las de todos y el punto empieza de cero.
     """
     from ..main import app_state
+    from ..config import config
+    minimum = config.wknn.min_calibration_networks
+    if len(payload.rssi_means) < minimum:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"La huella de '{payload.rp_id}' trae {len(payload.rssi_means)} redes Wi-Fi y se "
+                f"necesitan al menos {minimum}. Revisa que el móvil tenga la ubicación activada y "
+                "el permiso de ubicación concedido, y vuelve a capturar."
+            ),
+        )
     resolved_room_id = resolve_rp_room_id(payload.rp_id, payload.floor_number, payload.label, payload.room_id)
     position = Point2D(x=payload.x, y=payload.y)
     device_id = (payload.device_id or "").strip() or "sin_id"
@@ -114,6 +126,44 @@ def record_calibration_point(
         "replaced": payload.replace,
         "total_calibrated_points": len(repo.get_all_entries())
     }
+
+@router.get("/grid")
+def get_calibration_grid(
+    floor: int = Query(..., ge=1, le=4, description="Piso"),
+    repo: IRadioMapRepository = Depends(get_radio_map_repo)
+) -> List[Dict[str, Any]]:
+    """
+    Puntos a calibrar en un piso, con su estado, para que la app los ofrezca en una lista.
+
+    Incluye la cuadrícula del modelo del edificio y, después, los puntos ya calibrados en ese
+    piso que no forman parte de ella, para poder recalibrarlos.
+    """
+    from ..config import config
+    calibrated = {e.reference_point.id: e for e in repo.get_entries_by_floor(floor)}
+
+    def item(rp_id: str, x: float, y: float, description: str, in_grid: bool) -> Dict[str, Any]:
+        entry = calibrated.get(rp_id)
+        return {
+            "rp_id": rp_id,
+            "floor_number": floor,
+            "x": round(x, 3),
+            "y": round(y, 3),
+            "description": description,
+            "in_grid": in_grid,
+            "calibrated": entry is not None,
+            "devices": len(entry.contributions) if entry and entry.contributions else (1 if entry else 0),
+            "networks": len(entry.rssi_means) if entry else 0,
+        }
+
+    points = [item(rp_id, pos.x, pos.y, desc, True)
+              for rp_id, pos, desc in build_grid(floor, config.server.building_model)]
+    grid_ids = {p["rp_id"] for p in points}
+    points += [
+        item(rp_id, e.reference_point.position.x, e.reference_point.position.y,
+             "Calibrado fuera de la cuadrícula", False)
+        for rp_id, e in sorted(calibrated.items()) if rp_id not in grid_ids
+    ]
+    return points
 
 @router.get("/radio-map")
 def get_radio_map(repo: IRadioMapRepository = Depends(get_radio_map_repo)) -> List[Dict[str, Any]]:

@@ -31,6 +31,16 @@ ROOM_SPANS: List[Tuple[str, float, float]] = [
     ("02", 7.85, 15.70),
     ("03", 15.70, 23.46),
 ]
+# Centro de las dos puertas de cada aula (x, sobre el muro del pasadizo, y = 0), medido sobre el
+# plano de señalización 1:100 (página 2 de data/planos/, ±0.2 m) tomando los muros de las aulas
+# como escala. La primera del Aula 3 se mantiene en 16.90, medida en sitio el 30/10 (el plano da
+# 16.67). La segunda está en 22.62: el punto RP_S303_Door_2 calibrado el 06/11 en x = 20.90
+# reutilizó la X de Hall_12 y hay que recalibrarlo.
+ROOM_DOORS_X: Dict[str, Tuple[float, float]] = {
+    "01": (0.91, 7.00),
+    "02": (8.86, 14.92),
+    "03": (16.90, 22.62),
+}
 # Fondo del aula desde el muro del pasadizo hasta la fachada (el Aula 3 tiene un quiebre a 8.40 m).
 ROOM_DEPTH_M = 9.98
 # Eje del pasadizo: el pasadizo mide 1.93 m de ancho, entre y = -1.93 e y = 0.
@@ -105,7 +115,8 @@ def create_epcc_graph() -> Tuple[BuildingGraph, Dict[int, Floor]]:
             graph.add_edge(room_id, access_id)
             rooms.append(Room(id=room_id, name=f"Aula {f}{suffix}", floor_number=f, center=center,
                               entrance=Point2D(cx, 0.0), access_node_id=access_id,
-                              bounds=(x0, 0.0, x1, ROOM_DEPTH_M)))
+                              bounds=(x0, 0.0, x1, ROOM_DEPTH_M),
+                              doors=tuple(Point2D(x, 0.0) for x in ROOM_DOORS_X[suffix])))
 
         stairs = [
             Staircase(id=stair_id, floor_number=f, position=pos,

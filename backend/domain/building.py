@@ -28,6 +28,9 @@ class Room:
     # Rectángulo del aula (x_min, y_min, x_max, y_max) cuando el modelo lo conoce. Sin él, la
     # asistencia decide por distancia al centro.
     bounds: Optional[Tuple[float, float, float, float]] = None
+    # Puertas reales del aula, cuando el modelo las conoce. `entrance` es una sola entrada para
+    # la navegación; las aulas de la EPCC tienen dos puertas y cada una se calibra aparte.
+    doors: Tuple[Point2D, ...] = ()
 
 @dataclass(frozen=True)
 class Staircase:
