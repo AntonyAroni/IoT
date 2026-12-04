@@ -167,6 +167,7 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
     attendance_repo = app_state.attendance_repo
 
     from ..services.signal_filters import MultiBSSIDKalmanFilter, TrajectoryKinematicFilter2D
+    from ..services.wknn_locator import DeviceOffsetEstimator
     from ..domain.attendance import Student, resolve_attendance_room
 
     # La validación va ANTES de reservar nada: los filtros se guardan en diccionarios del
@@ -190,6 +191,10 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
     if student_id not in app_state.mobile_trajectory_filters:
         app_state.mobile_trajectory_filters[student_id] = TrajectoryKinematicFilter2D()
     trajectory_filter = app_state.mobile_trajectory_filters[student_id]
+
+    if student_id not in app_state.mobile_device_offsets:
+        app_state.mobile_device_offsets[student_id] = DeviceOffsetEstimator(wknn.config)
+    device_offset = app_state.mobile_device_offsets[student_id]
 
     await manager.connect_mobile(websocket, student_id)
 
@@ -246,7 +251,7 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
             detected_floor, floor_confidence = floor_clf.classify_floor(vector)
 
             # 2. Posicionamiento 2D mediante WKNN
-            raw_est_pos, neighbors = wknn.estimate_position(detected_floor, vector)
+            raw_est_pos, neighbors = wknn.estimate_position(detected_floor, vector, device_offset)
 
             # 2.1 Suavizado Cinemático de Trayectoria (Anti-Teletransportación entre aulas contiguas)
             est_pos = trajectory_filter.filter_position(raw_est_pos, timestamp)
@@ -336,12 +341,14 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
         if student_id not in manager._mobile_clients:
             app_state.mobile_kalman_filters.pop(student_id, None)
             app_state.mobile_trajectory_filters.pop(student_id, None)
+            app_state.mobile_device_offsets.pop(student_id, None)
     except Exception as e:
         logger.error(f"Error en websocket móvil {student_id}: {e}")
         manager.disconnect_mobile(websocket, student_id)
         if student_id not in manager._mobile_clients:
             app_state.mobile_kalman_filters.pop(student_id, None)
             app_state.mobile_trajectory_filters.pop(student_id, None)
+            app_state.mobile_device_offsets.pop(student_id, None)
 
 @router.websocket("/ws/admin")
 async def ws_admin_telemetry(websocket: WebSocket):

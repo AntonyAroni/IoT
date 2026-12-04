@@ -28,6 +28,14 @@ def _resolve_data_path(env_var: str, relative_path: str) -> str:
     return str(PROJECT_ROOT / relative_path)
 
 
+def _env_flag(env_var: str, default: bool = False) -> bool:
+    """Interruptor booleano desde una variable de entorno ("1", "true", "si"...)."""
+    value = os.environ.get(env_var)
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "si", "sí", "on")
+
+
 @dataclass(frozen=True)
 class WKNNConfig:
     """
@@ -74,6 +82,44 @@ class WKNNConfig:
     # `rssi_std`; sin ese dato la opción no tiene efecto.
     use_std_weighting: bool = False
     min_std_dbm: float = 1.0  # Suelo de la desviación, para no dividir por valores diminutos
+
+    # Comparación robusta a la diferencia entre teléfonos.
+    #
+    # La comparación original recorre la UNIÓN de redes e imputa `default_absent_rssi` a las que
+    # falten en un lado. En campo (30/10) eso castigaba la antena, no la distancia: cada móvil se
+    # pegaba a los puntos que calibró él mismo, y el centro de S303 (7 redes) perdía siempre
+    # frente a un punto del pasadizo con 43, de modo que quien estaba dentro salía fuera.
+    #
+    # Con `common_aps_only` solo cuentan las redes que ven el móvil y el punto, y la distancia es
+    # la media cuadrática (no la suma), para que un punto con más redes no salga más lejos por
+    # tenerlas. La poca coincidencia se penaliza aparte con `coverage_penalty_db`.
+    # Un punto que comparte menos de `min_common_aps` redes se descarta; si ninguno llega, se
+    # vuelve a la comparación original.
+    #
+    # APAGADO por defecto: con los datos de campo no está demostrado que mejore. Dejando fuera
+    # cada uno de los 13 puntos del radio-mapa real y usando su huella como escaneo, la unión da
+    # 4,62 m de error medio y esta comparación 5,89 m (la mejor variante probada, con penalización
+    # de cobertura de 30 dB, 5,05 m). Mejora mucho algunos puntos (S302_Door de 3,6 a 0,6 m) y
+    # empeora otros (Hall_11 de 1,5 a 10,4 m). Esa prueba es débil, con 13 puntos de 3 móviles
+    # separados 2-4 m, así que se deja disponible para medirla en campo: IPS_WKNN_COMMON_APS=1.
+    # En la LOOCV sintética (un solo "móvil") no cambia nada: 1,72 m frente a 1,70 m.
+    common_aps_only: bool = field(default_factory=lambda: _env_flag("IPS_WKNN_COMMON_APS"))
+    min_common_aps: int = 3
+    coverage_penalty_db: float = 10.0
+
+    # Cada modelo de teléfono mide con un desfase casi constante (el mismo router: -60 dBm en
+    # uno, -70 en otro). Se estima POR MÓVIL a lo largo de su sesión, como media móvil de la
+    # diferencia con el punto más parecido, y se descuenta del escaneo antes de comparar.
+    #
+    # Estimarlo por punto, en cada comparación, costaba 0,2 m en la LOOCV sintética (1,89 m
+    # frente a 1,70 m): no distingue un móvil que mide bajo de uno que está más lejos. A lo largo
+    # de la sesión, en cambio, lo que persiste es el desfase del aparato.
+    #
+    # APAGADO por defecto: aún no se ha medido con escaneos reales de una sesión (el radio-mapa
+    # solo trae huellas promediadas). Se activa con IPS_WKNN_DEVICE_OFFSET=1.
+    device_offset_correction: bool = field(default_factory=lambda: _env_flag("IPS_WKNN_DEVICE_OFFSET"))
+    device_offset_alpha: float = 0.1           # Peso de cada lectura nueva en la media móvil
+    max_device_offset_dbm: float = 15.0        # Cota, para no absorber diferencias reales
 
 
 @dataclass(frozen=True)

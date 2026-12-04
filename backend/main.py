@@ -62,6 +62,8 @@ class ApplicationState:
         # 4. Filtros Híbridos por Cliente Móvil (Kalman 1D para RSSI y Cinemático 2D para Trayectoria)
         self.mobile_kalman_filters: dict = {}
         self.mobile_trajectory_filters: dict = {}
+        # Desfase de potencia aprendido de cada móvil (ver WKNNConfig.device_offset_correction)
+        self.mobile_device_offsets: dict = {}
 
     def sync_room_position(self, room_id: str, center: Point2D = None, entrance: Point2D = None) -> bool:
         """Actualiza las coordenadas de un salón en el grafo topológico y en la jerarquía de pisos."""
