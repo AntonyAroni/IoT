@@ -50,6 +50,15 @@ class TrackingService : Service() {
     private lateinit var scanner: WifiScannerService
     private var wsClient: WebSocketClientManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private lateinit var voiceGuide: VoiceGuide
+
+    /** Guía por voz activada. Se recuerda entre sesiones. */
+    var voiceEnabled: Boolean
+        get() = voiceGuide.enabled
+        set(value) {
+            voiceGuide.enabled = value
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(PREF_VOICE, value).apply()
+        }
 
     // Configuración vigente de la sesión, para no reconectar si no cambia.
     private var serverWsUrl = ""
@@ -74,6 +83,9 @@ class TrackingService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        voiceGuide = VoiceGuide(this).apply {
+            enabled = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_VOICE, true)
+        }
         scanner = WifiScannerService(this) { readings, scanTimestampUs ->
             val readingsMap = readings.associate { it.bssid to it.rssi.toDouble() }
             // Potencia del AP del aula destino. Sin este dato el servidor deriva el RSSI de la
@@ -134,6 +146,7 @@ class TrackingService : Service() {
                 lastFeedback = feedback
                 val text = attendanceStatusText(feedback.attendanceStatus, feedback.attendanceRoomId)
                 updateNotification(text.title, text.detail)
+                voiceGuide.onFeedback(feedback)
                 listener?.onFeedback(feedback)
             },
             onStatusChanged = { connected, error ->
@@ -160,6 +173,7 @@ class TrackingService : Service() {
     override fun onDestroy() {
         scanner.stopScanning()
         wsClient?.disconnect()
+        voiceGuide.shutdown()
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
     }
@@ -201,6 +215,8 @@ class TrackingService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "asistencia"
+        private const val PREFS = "ips_config"
+        private const val PREF_VOICE = "voice_enabled"
         private const val NOTIFICATION_ID = 1
         const val ACTION_STOP = "com.school.ips.tracking.STOP"
 

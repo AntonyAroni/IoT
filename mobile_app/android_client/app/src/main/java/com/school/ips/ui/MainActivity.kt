@@ -20,6 +20,7 @@ import com.school.ips.calibration.CalibratorManager
 import com.school.ips.network.MobileNavigationFeedback
 import com.school.ips.scanner.WifiReading
 import com.school.ips.tracking.TrackingService
+import com.school.ips.tracking.VoiceGuide
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -44,6 +45,7 @@ class MainActivity : AppCompatActivity() {
             if (serverWsUrl.isNotEmpty()) {
                 service.configure(serverWsUrl, currentStudentId, currentDeviceToken, currentTargetRoomId)
             }
+            renderVoiceButton(service.voiceEnabled)
             // Al volver a abrir la app, pintar lo último que sabe el servicio.
             service.lastFeedback?.let { renderFeedback(it) }
             if (service.isConnected) renderConnection(true, null)
@@ -81,8 +83,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvActiveClue: TextView
     private lateinit var tvDistance: TextView
     private lateinit var progressBarNav: ProgressBar
+    private lateinit var btnVoiceGuide: ImageButton
     private lateinit var tvAttendanceStatus: TextView
     private lateinit var tvAttendanceDetail: TextView
+    private lateinit var viewStatusDot: View
     private lateinit var tvScanWarning: TextView
 
     // Aula donde el servidor evalúa la asistencia (la asignada), tal como la informa.
@@ -178,8 +182,20 @@ class MainActivity : AppCompatActivity() {
         tvActiveClue = findViewById(R.id.tvActiveClue)
         tvDistance = findViewById(R.id.tvDistance)
         progressBarNav = findViewById(R.id.progressBarNav)
+        btnVoiceGuide = findViewById(R.id.btnVoiceGuide)
+        btnVoiceGuide.setOnClickListener {
+            val service = tracking ?: return@setOnClickListener
+            service.voiceEnabled = !service.voiceEnabled
+            renderVoiceButton(service.voiceEnabled)
+            Toast.makeText(
+                this,
+                if (service.voiceEnabled) "Guía por voz activada" else "Guía por voz silenciada",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
         tvAttendanceStatus = findViewById(R.id.tvAttendanceStatus)
         tvAttendanceDetail = findViewById(R.id.tvAttendanceDetail)
+        viewStatusDot = findViewById(R.id.viewStatusDot)
         tvScanWarning = findViewById(R.id.tvScanWarning)
 
         btnToggleCalibrator = findViewById(R.id.btnToggleCalibrator)
@@ -277,7 +293,9 @@ class MainActivity : AppCompatActivity() {
     private fun showAttendance(status: String, roomId: String) {
         val text = attendanceStatusText(status, roomId)
         tvAttendanceStatus.text = text.title
-        tvAttendanceStatus.setTextColor(android.graphics.Color.parseColor(text.colorHex))
+        val color = android.graphics.Color.parseColor(text.colorHex)
+        tvAttendanceStatus.setTextColor(color)
+        viewStatusDot.backgroundTintList = android.content.res.ColorStateList.valueOf(color)
         tvAttendanceDetail.text = text.detail
     }
 
@@ -299,7 +317,7 @@ class MainActivity : AppCompatActivity() {
     private fun scanProblem(): String? {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED) {
-            return "📍 Da permiso de ubicación a la app: sin él Android no deja ver las redes Wi-Fi."
+            return "Da permiso de ubicación a la app: sin él Android no deja ver las redes Wi-Fi."
         }
         val location = getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
         val locationOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -309,17 +327,17 @@ class MainActivity : AppCompatActivity() {
                 location.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER)
         }
         if (!locationOn) {
-            return "📍 Activa la ubicación (GPS) del móvil: sin ella los escaneos Wi-Fi llegan vacíos."
+            return "Activa la ubicación (GPS) del móvil: sin ella los escaneos Wi-Fi llegan vacíos."
         }
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
         if (!wifi.isWifiEnabled) {
-            return "📶 Activa el Wi-Fi del móvil."
+            return "Activa el Wi-Fi del móvil."
         }
         if (lastReadingsCount == 0) {
-            return "📶 No se detectan redes Wi-Fi. Revisa la ubicación y el permiso de ubicación de la app."
+            return "No se detectan redes Wi-Fi. Revisa la ubicación y el permiso de ubicación de la app."
         }
         if (lastNewScanAtMs > 0 && System.currentTimeMillis() - lastNewScanAtMs > STALE_SCAN_MS) {
-            return "⏱️ Tu móvil está limitando el escaneo Wi-Fi y la asistencia tardará en marcarse. " +
+            return "Tu móvil está limitando el escaneo Wi-Fi y la asistencia tardará en marcarse. " +
                 "Desactiva «Limitación de búsqueda de Wi-Fi» en Opciones de desarrollador."
         }
         return null
@@ -419,10 +437,10 @@ class MainActivity : AppCompatActivity() {
                     tvSampleCounter.text = "Muestras recolectadas: 0 / $SAMPLES_PER_POINT"
                     // Recalibrar es para un punto concreto: el siguiente vuelve a combinarse.
                     cbRecalibrate.isChecked = false
-                    Toast.makeText(this@MainActivity, "✅ ${result.getOrNull()}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@MainActivity, "${result.getOrNull()}", Toast.LENGTH_LONG).show()
                     loadGridPoints(keepRpId = rpId)
                 } else {
-                    Toast.makeText(this@MainActivity, "❌ Error al subir: ${result.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@MainActivity, "Error al subir: ${result.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -481,7 +499,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderFeedback(feedback: MobileNavigationFeedback) {
         tvCurrentFloor.text = "Piso ${feedback.floorNumber}"
-        tvActiveClue.text = feedback.activeClue
+        tvActiveClue.text = VoiceGuide.displayClue(feedback.activeClue)
         tvDistance.text = String.format(java.util.Locale.US, "%.2f m restantes", feedback.distanceMeters)
         progressBarNav.progress = feedback.progressPercentage.toInt()
         // Antes se mostraba el código del servidor ("PRESENT_CONFIRMED") y el texto se ponía
@@ -492,6 +510,12 @@ class MainActivity : AppCompatActivity() {
             attendanceRoomId = feedback.attendanceRoomId
             updateUserUI()
         }
+    }
+
+    private fun renderVoiceButton(enabled: Boolean) {
+        btnVoiceGuide.setImageResource(if (enabled) R.drawable.ic_volume_on else R.drawable.ic_volume_off)
+        btnVoiceGuide.contentDescription =
+            if (enabled) "Silenciar la guía por voz" else "Activar la guía por voz"
     }
 
     private fun renderConnection(connected: Boolean, error: String?) {

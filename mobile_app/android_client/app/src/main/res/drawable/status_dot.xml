@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Punto del estado de asistencia; el color lo fija la pantalla según el estado. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#94a3b8" />
+    <size
+        android:width="14dp"
+        android:height="14dp" />
+</shape>
