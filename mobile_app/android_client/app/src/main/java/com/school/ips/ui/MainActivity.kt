@@ -1,10 +1,14 @@
 package com.school.ips.ui
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.view.View
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
@@ -13,9 +17,9 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.school.ips.R
 import com.school.ips.calibration.CalibratorManager
-import com.school.ips.network.WebSocketClientManager
+import com.school.ips.network.MobileNavigationFeedback
 import com.school.ips.scanner.WifiReading
-import com.school.ips.scanner.WifiScannerService
+import com.school.ips.tracking.TrackingService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -24,9 +28,43 @@ class MainActivity : AppCompatActivity() {
 
     private val permissionRequestCode = 1001
 
-    private lateinit var wifiScanner: WifiScannerService
     private var calibrator: CalibratorManager? = null
-    private var wsClient: WebSocketClientManager? = null
+
+    // El escaneo y la conexión viven en TrackingService, que sigue con la pantalla apagada.
+    // La pantalla se enlaza a él para mostrar el estado y calibrar.
+    private var tracking: TrackingService? = null
+    private var isBound = false
+    private var serverWsUrl: String = ""
+    private val trackingConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            val service = (binder as TrackingService.LocalBinder).service
+            tracking = service
+            service.listener = trackingListener
+            service.truthProvider = { if (cbGroundTruth.isChecked) currentTruth() else null }
+            if (serverWsUrl.isNotEmpty()) {
+                service.configure(serverWsUrl, currentStudentId, currentDeviceToken, currentTargetRoomId)
+            }
+            // Al volver a abrir la app, pintar lo último que sabe el servicio.
+            service.lastFeedback?.let { renderFeedback(it) }
+            if (service.isConnected) renderConnection(true, null)
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            tracking = null
+        }
+    }
+    private val trackingListener = object : TrackingService.Listener {
+        override fun onScan(readings: List<WifiReading>, scanTimestampUs: Long) {
+            latestWifiReadings = readings
+            latestScanTimestampUs = scanTimestampUs
+            trackScanHealth(readings, scanTimestampUs)
+            if (isAutoCapturing) captureAutoSample(readings, scanTimestampUs)
+        }
+
+        override fun onFeedback(feedback: MobileNavigationFeedback) = renderFeedback(feedback)
+
+        override fun onConnectionChanged(connected: Boolean, error: String?) = renderConnection(connected, error)
+    }
 
     // UI Elements - Cabecera y Servidor
     private lateinit var tvServerInfo: TextView
@@ -237,18 +275,10 @@ class MainActivity : AppCompatActivity() {
 
     /** Estado de asistencia en palabras del alumno, con un color por estado. */
     private fun showAttendance(status: String, roomId: String) {
-        val aula = roomId.ifEmpty { "tu aula" }
-        val (title, detail, color) = when (status) {
-            "ABSENT" -> Triple("⚪ Ausente", "Aún no te detectamos en $aula", "#94a3b8")
-            "APPROACHING" -> Triple("🟡 En camino a $aula", "Entra al aula para registrar tu asistencia", "#fbbf24")
-            "AT_DOOR" -> Triple("🟠 En la puerta de $aula", "Quédate dentro unos segundos para confirmar", "#fb923c")
-            "PRESENT_CONFIRMED" -> Triple("🟢 Presente en $aula", "Tu asistencia está registrada", "#22c55e")
-            "LEFT_ROOM" -> Triple("🟣 Saliste de $aula", "Tu asistencia sigue registrada. Vuelve para aparecer como presente", "#a855f7")
-            else -> Triple(status, "", "#94a3b8")
-        }
-        tvAttendanceStatus.text = title
-        tvAttendanceStatus.setTextColor(android.graphics.Color.parseColor(color))
-        tvAttendanceDetail.text = detail
+        val text = attendanceStatusText(status, roomId)
+        tvAttendanceStatus.text = text.title
+        tvAttendanceStatus.setTextColor(android.graphics.Color.parseColor(text.colorHex))
+        tvAttendanceDetail.text = text.detail
     }
 
     /** Anota si llegó un escaneo nuevo y cuántas redes trae, y actualiza el aviso. */
@@ -302,24 +332,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initServices() {
-        wifiScanner = WifiScannerService(this) { readings, scanTimestampUs ->
-            latestWifiReadings = readings
-            latestScanTimestampUs = scanTimestampUs
-            trackScanHealth(readings, scanTimestampUs)
-            val readingsMap = readings.associate { it.bssid to it.rssi.toDouble() }
-
-            // Potencia del AP del aula destino. Sin este dato el servidor deriva el RSSI de la
-            // posición estimada y el tablero del docente acaba mostrando un valor calculado
-            // como si fuera una medición de radio.
-            val roomApRssi = strongestRssiForRoom(readings, currentTargetRoomId)
-
-            // Enviar telemetría en vivo si el WebSocket está conectado
-            val truth = if (cbGroundTruth.isChecked) currentTruth() else null
-            wsClient?.sendScanVector(readingsMap, currentTargetRoomId, roomApRssi, truth)
-
-            if (isAutoCapturing) captureAutoSample(readings, scanTimestampUs)
-        }
-
         updateServerConnection()
 
         // Un toque inicia la captura automática: cada escaneo NUEVO de Android aporta una
@@ -462,39 +474,35 @@ class MainActivity : AppCompatActivity() {
 
         calibrator = CalibratorManager(serverHttpUrl)
 
-        wsClient?.disconnect()
-        wsClient = WebSocketClientManager(
-            serverWsUrl = serverWsUrl,
-            studentId = currentStudentId,
-            deviceToken = currentDeviceToken,
-            onFeedbackReceived = { feedback ->
-                tvCurrentFloor.text = "Piso ${feedback.floorNumber}"
-                tvActiveClue.text = feedback.activeClue
-                tvDistance.text = String.format(java.util.Locale.US, "%.2f m restantes", feedback.distanceMeters)
-                progressBarNav.progress = feedback.progressPercentage.toInt()
-                // Antes se mostraba el código del servidor ("PRESENT_CONFIRMED") y el texto se
-                // ponía verde al llegar sin volver nunca atrás: quien salía del aula seguía
-                // viéndose presente. Ahora cada estado tiene sus palabras y su color.
-                showAttendance(feedback.attendanceStatus, feedback.attendanceRoomId)
-                if (feedback.attendanceRoomId.isNotEmpty() && feedback.attendanceRoomId != attendanceRoomId) {
-                    attendanceRoomId = feedback.attendanceRoomId
-                    updateUserUI()
-                }
-            },
-            onStatusChanged = { isConnected, errorMsg ->
-                if (isConnected) {
-                    tvConnectionStatus.text = "● Conectado"
-                    tvConnectionStatus.setTextColor(ContextCompat.getColor(this, android.R.color.holo_green_dark))
-                } else {
-                    val detail = if (!errorMsg.isNullOrEmpty()) " ($errorMsg)" else ""
-                    tvConnectionStatus.text = "● Desconectado$detail"
-                    tvConnectionStatus.setTextColor(ContextCompat.getColor(this, android.R.color.holo_red_dark))
-                }
-            }
-        )
+        // La conexión la abre el servicio; si aún no está enlazado, lo hará al enlazarse.
+        this.serverWsUrl = serverWsUrl
+        tracking?.configure(serverWsUrl, currentStudentId, currentDeviceToken, currentTargetRoomId)
+    }
 
-        // Conectar el WebSocket directamente sin bloquear por permisos
-        wsClient?.connect()
+    private fun renderFeedback(feedback: MobileNavigationFeedback) {
+        tvCurrentFloor.text = "Piso ${feedback.floorNumber}"
+        tvActiveClue.text = feedback.activeClue
+        tvDistance.text = String.format(java.util.Locale.US, "%.2f m restantes", feedback.distanceMeters)
+        progressBarNav.progress = feedback.progressPercentage.toInt()
+        // Antes se mostraba el código del servidor ("PRESENT_CONFIRMED") y el texto se ponía
+        // verde al llegar sin volver nunca atrás: quien salía del aula seguía viéndose presente.
+        // Ahora cada estado tiene sus palabras y su color.
+        showAttendance(feedback.attendanceStatus, feedback.attendanceRoomId)
+        if (feedback.attendanceRoomId.isNotEmpty() && feedback.attendanceRoomId != attendanceRoomId) {
+            attendanceRoomId = feedback.attendanceRoomId
+            updateUserUI()
+        }
+    }
+
+    private fun renderConnection(connected: Boolean, error: String?) {
+        if (connected) {
+            tvConnectionStatus.text = "● Conectado"
+            tvConnectionStatus.setTextColor(ContextCompat.getColor(this, android.R.color.holo_green_dark))
+        } else {
+            val detail = if (!error.isNullOrEmpty()) " ($error)" else ""
+            tvConnectionStatus.text = "● Desconectado$detail"
+            tvConnectionStatus.setTextColor(ContextCompat.getColor(this, android.R.color.holo_red_dark))
+        }
     }
 
     private fun showUserConfigDialog() {
@@ -614,6 +622,9 @@ class MainActivity : AppCompatActivity() {
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permissions.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            // Para la notificación del servicio. Si se niega, el servicio funciona igual; solo
+            // no se ve su notificación.
+            permissions.add(Manifest.permission.POST_NOTIFICATIONS)
         }
 
         val missing = permissions.filter {
@@ -629,18 +640,53 @@ class MainActivity : AppCompatActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == permissionRequestCode && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+        if (requestCode != permissionRequestCode) return
+        // Lo indispensable es la ubicación precisa: sin ella Android no entrega las redes Wi-Fi.
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+            == PackageManager.PERMISSION_GRANTED) {
             startScanningPipeline()
         } else {
             Toast.makeText(this, "Los permisos de ubicación y Wi-Fi son indispensables.", Toast.LENGTH_LONG).show()
         }
     }
 
+    /** Arranca el servicio que escanea y se conecta, y enlaza la pantalla a él. */
     private fun startScanningPipeline() {
-        wifiScanner.startContinuousScanning()
-        if (currentServerIp.isNotEmpty()) {
-            wsClient?.connect()
+        val intent = Intent(this, TrackingService::class.java)
+        ContextCompat.startForegroundService(this, intent)
+        if (!isBound) {
+            isBound = bindService(intent, trackingConnection, Context.BIND_AUTO_CREATE)
         }
+        askToIgnoreBatteryOptimizations()
+    }
+
+    /**
+     * Pide una vez que el sistema no duerma la app para ahorrar batería. Varios fabricantes
+     * (Huawei, Xiaomi) detienen los servicios en segundo plano aunque tengan notificación.
+     */
+    private fun askToIgnoreBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || prefs.getBoolean("battery_asked", false)) return
+        val power = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        if (power.isIgnoringBatteryOptimizations(packageName)) return
+        prefs.edit().putBoolean("battery_asked", true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Registrar asistencia con la pantalla apagada")
+            .setMessage(
+                "Para que la asistencia se registre con el móvil en el bolsillo, permite que la " +
+                    "app no se restrinja por ahorro de batería."
+            )
+            .setPositiveButton("Permitir") { _, _ ->
+                try {
+                    startActivity(
+                        Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                            .setData(android.net.Uri.parse("package:$packageName"))
+                    )
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Ábrelo en Ajustes → Batería → Sin restricciones.", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Ahora no", null)
+            .show()
     }
 
     override fun onResume() {
@@ -654,37 +700,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        // Cerrar la pantalla no detiene el registro: el servicio sigue con su notificación, que
+        // es la forma de detenerlo. Solo se suelta el enlace.
+        tracking?.listener = null
+        tracking?.truthProvider = null
+        if (isBound) {
+            unbindService(trackingConnection)
+            isBound = false
+        }
         super.onDestroy()
-        wifiScanner.stopScanning()
-        wsClient?.disconnect()
-    }
-
-    /**
-     * Localiza la potencia del punto de acceso del aula destino dentro de un escaneo.
-     *
-     * Los AP de aula siguen el convenio de nombre `AP_AULA_<numero>` en el SSID, y en el
-     * radio-mapa sintético el BSSID `ap_p<piso>_room<indice>`. Se acepta cualquiera de los dos
-     * para que funcione tanto con la infraestructura real como con el simulador.
-     *
-     * Devuelve null si el AP del aula no aparece en el escaneo, que es lo correcto: el servidor
-     * marcará entonces el RSSI como estimado en lugar de presentarlo como medido.
-     */
-    private fun strongestRssiForRoom(readings: List<WifiReading>, roomId: String): Double? {
-        // "S302" -> piso 3, aula 02
-        val digits = roomId.filter { it.isDigit() }
-        if (digits.length < 3) return null
-        val floor = digits.first()
-        val roomIndex = digits.substring(1)
-
-        val bssidConvention = "ap_p${floor}_room${roomIndex}"
-        val ssidConvention = "AP_AULA_${floor}${roomIndex}"
-
-        return readings
-            .filter { it.bssid.equals(bssidConvention, ignoreCase = true) ||
-                      it.ssid.equals(ssidConvention, ignoreCase = true) }
-            .maxByOrNull { it.rssi }
-            ?.rssi
-            ?.toDouble()
     }
 
     private fun captureAutoSample(readings: List<WifiReading>, scanTimestampUs: Long) {

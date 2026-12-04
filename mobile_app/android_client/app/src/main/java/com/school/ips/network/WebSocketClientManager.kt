@@ -149,18 +149,18 @@ class WebSocketClientManager(
         }
     }
 
-    /** Reintento con retroceso exponencial y tope, en lugar de cada 3 s indefinidamente. */
+    /**
+     * Reintento con retroceso exponencial hasta un tope, en lugar de cada 3 s.
+     *
+     * No se rinde: la conexión vive en un servicio con el móvil en el bolsillo, y un corte de
+     * Wi-Fi a mitad de clase lo dejaba desconectado hasta que alguien abriera la app. Pasado el
+     * tope se reintenta a ese ritmo, que no carga la red.
+     */
     private fun scheduleReconnect(cause: String?) {
         if (isClosedByUser) return
 
-        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            Log.w("WSClient", "Agotados los $MAX_RECONNECT_ATTEMPTS reintentos de conexión. Se detiene.")
-            handler.post { onStatusChanged(false, "Sin conexión tras $MAX_RECONNECT_ATTEMPTS intentos") }
-            return
-        }
-
         val delayMs = minOf(
-            INITIAL_RECONNECT_DELAY_MS shl reconnectAttempts,
+            INITIAL_RECONNECT_DELAY_MS shl minOf(reconnectAttempts, MAX_BACKOFF_STEPS),
             MAX_RECONNECT_DELAY_MS
         )
         reconnectAttempts++
@@ -237,7 +237,8 @@ class WebSocketClientManager(
         private const val HTTP_FORBIDDEN = 403
 
         private const val INITIAL_RECONNECT_DELAY_MS = 1000L
-        private const val MAX_RECONNECT_DELAY_MS = 60_000L
-        private const val MAX_RECONNECT_ATTEMPTS = 8
+        private const val MAX_RECONNECT_DELAY_MS = 30_000L
+        /** Duplicaciones del retraso antes de quedarse en el tope (evita desbordar el desplazamiento). */
+        private const val MAX_BACKOFF_STEPS = 5
     }
 }
