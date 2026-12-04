@@ -7,9 +7,8 @@ Control de Acceso a las Operaciones Destructivas.
 expuestas de forma anónima a toda la red local: una petición accidental durante una prueba
 destruye la calibración del edificio.
 
-Esto **no es autenticación de usuarios**. El sistema todavía no tiene padrón ni credenciales por
-alumno, y esa tarea sigue pendiente (ver P0-4 en `PLAN_CORRECCIONES.md`). Lo que cubre es el
-riesgo operativo, con dos modos:
+Esto **no es autenticación de usuarios**: la identidad de cada móvil la cubren las credenciales por
+dispositivo (`routes_devices.py`). Lo que cubre esto es el riesgo operativo, con dos modos:
 
 - **Con `IPS_ADMIN_TOKEN` definido:** las operaciones exigen la cabecera `X-Admin-Token`.
 - **Sin definir:** solo se aceptan desde la propia máquina. La demostración y el desarrollo

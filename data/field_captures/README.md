@@ -1,4 +1,16 @@
-# Capturas de Campo (Evidencia, NO dataset de calibración)
+# Datos de Campo
+
+| Fichero | Qué es | ¿En el repositorio? |
+| :--- | :--- | :--- |
+| `data/radio_map_real.json` | Radio-mapa medido en el 3.er piso de la EPCC (octubre y noviembre de 2026), el que usa el servidor con `IPS_RADIO_MAP_PATH` | Sí, con las MAC reales (decisión del equipo; ver la advertencia de abajo) |
+| `escaneos_con_posicion_real.jsonl` | Escaneos grabados con «📍 Estoy en este punto», para `calibration_tools/evaluate_field_scans.py` | **No**: lleva MAC reales y está en `.gitignore` |
+| `field_captures.json` | Tres capturas de septiembre sin posición válida | Sí, seudonimizadas (abajo) |
+
+Cómo se toman y se evalúan: `docs/GUIA_DE_CAMPO.md`.
+
+---
+
+## Capturas de septiembre (evidencia, no dataset de calibración)
 
 Este directorio conserva las huellas Wi-Fi **reales** tomadas con el cliente Android
 (`CalibratorManager`) durante las pruebas en el edificio. Se extrajeron de
@@ -44,6 +56,7 @@ las huellas siguen siendo comparables entre sí.
 > recursos podría invertir el hash por fuerza bruta. Sirve para no publicar las MAC en claro,
 > no como garantía criptográfica.
 >
-> **Las MAC originales siguen en el historial de Git** (commit `89937a6`). Eliminarlas de ahí
-> requiere reescribir el historial con `git filter-repo` y forzar el push, lo que invalida
-> cualquier clon existente. Es una decisión que hay que tomar conscientemente.
+> **Las MAC originales siguen en el historial de Git** (commit `89937a6`), y
+> `data/radio_map_real.json` las lleva en claro. Eliminarlas requiere seudonimizar ese fichero con
+> el mismo esquema y reescribir el historial con `git filter-repo` y un push forzado, lo que
+> invalida cualquier clon existente. Es una decisión que hay que tomar conscientemente.

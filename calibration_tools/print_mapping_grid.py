@@ -66,7 +66,7 @@ def main() -> None:
     print(f" 15 muestras por punto. Radio de aula configurado: {radio} m desde el centro.")
     if args.modelo == "epcc":
         print(" Arranca el servidor con IPS_BUILDING_MODEL=epcc para que use estas coordenadas.")
-    print(" Protocolo completo: data/field_captures/PROTOCOLO_CAMPANA.md")
+    print(" Protocolo completo: docs/GUIA_DE_CAMPO.md (la app ofrece esta misma lista al calibrar)")
     print("=" * 74)
 
 
