@@ -147,7 +147,12 @@ cd mobile_app/android_client
 ./gradlew assembleDebug        # → app/build/outputs/apk/debug/app-debug.apk
 ```
 
-- **Navegación:** muestra piso, pista de la ruta y estado de asistencia.
+- **Asistencia:** el estado en palabras con un punto de color («Presente en S303») y el aula
+  asignada; avisa si el móvil no puede medir (ubicación, permiso, Wi-Fi o escaneo limitado).
+- **Navegación:** piso y pista de la ruta, con **guía por voz** que se silencia con el icono de
+  altavoz.
+- **Segundo plano:** escanea y se conecta desde un servicio con notificación, así que sigue
+  registrando con la pantalla apagada. Se detiene desde la notificación.
 - **Modo Calibrador:** lista de puntos del piso (rellena ID, X e Y), captura automática de
   15 muestras, casilla «Recalibrar» y casilla «📍 Estoy en este punto» para medir la precisión.
 

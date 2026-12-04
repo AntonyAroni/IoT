@@ -46,14 +46,9 @@ aprendido en las pruebas del 29/10, 30/10 y 06/11. Una visita completa lleva **u
    Debe decir `Puntos de Referencia Calibrados: 13` (o los que haya).
 3. Mira la IP de la laptop con `ipconfig` y ponla en cada app. **Cambia de un día a otro.**
 4. Abre el tablero: `http://localhost:8000/estacion/?room=S303`.
-5. Si vas a probar asistencia desde cero, reinicia el aula. Con `IPS_ADMIN_TOKEN` definido, el
-   botón «Reiniciar» del tablero no envía el token y el servidor lo rechaza; hazlo así:
-
-   ```bash
-   curl -X POST http://localhost:8000/api/v1/attendance/room/S303/reset -H "X-Admin-Token: <token>"
-   ```
-
-   Después recarga el tablero (F5).
+5. Si vas a probar asistencia desde cero, pulsa «Reiniciar Asistencia» en el tablero. La primera
+   vez pide el token de administrador y lo recuerda en ese navegador. Para quitar de la lista a
+   los alumnos de pruebas anteriores, «Quitar alumnos de prueba», o la «×» de una fila.
 
 ---
 

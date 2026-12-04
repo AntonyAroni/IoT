@@ -1,6 +1,6 @@
 # Estado y plan del equipo
 
-Actualizado al 03/12/2026. Rama de trabajo: `integracion/main-epcc`.
+Actualizado al 03/12/2026, por la noche. Rama de trabajo: `integracion/main-epcc`.
 
 **En una frase:** el sistema funciona de punta a punta en el 3.er piso de la EPCC. Lo que falta es
 afinar la precisión con datos reales y cerrar lo necesario para la entrega; lo de producción queda
@@ -37,6 +37,21 @@ Probadas con 177 pruebas automáticas; aún sin commit ni prueba en el edificio 
 Ya fusionado en `main`: calibración con varios móviles a la vez, recalibración, estado «Salió del
 aula», asistencia por aula asignada y los 13 puntos del 3.er piso.
 
+### La app del alumno (03/12)
+
+Probado en casa con un Huawei STK-LX3: instala, arranca el servicio, conecta y envía ~40 lecturas
+por minuto. Falta comprobarlo en la escuela.
+
+| Mejora | Qué resuelve |
+| :--- | :--- |
+| Tarjeta de asistencia con el estado en palabras y un punto de color, y «Tu aula: S303» | Antes se veía `PRESENT_CONFIRMED` y el texto se quedaba verde aunque el alumno saliera |
+| Aviso cuando el móvil no puede medir: sin permiso, ubicación o Wi-Fi apagados, sin redes, o 20 s sin escaneo nuevo | Los móviles que en campo enviaban escaneos vacíos o repetidos sin que nadie lo notara |
+| Servicio en primer plano (`TrackingService`) con notificación y botón «Detener»; la reconexión no se rinde | Con la pantalla apagada o la app en segundo plano dejaba de escanear (1.373 reconexiones el 06/11) |
+| Guía por voz (`VoiceGuide`): lee la ruta cuando cambia y anuncia la asistencia; icono de altavoz para silenciarla | La ruta de Dijkstra solo se veía en pantalla |
+
+**Por comprobar:** que siga escaneando con el móvil bloqueado en el edificio. En Huawei y Xiaomi
+puede hacer falta permitir el inicio automático de la app en los ajustes del teléfono.
+
 ### Por qué fallaba la precisión (06/11)
 
 - **Escaneos vacíos.** Sin ubicación activada o sin permiso, Android envía escaneos sin redes y el
@@ -70,12 +85,12 @@ teléfonos se ubiquen igual de bien.
 
 ## 4. Reparto del trabajo
 
-Cada rol tiene una tarea cerrada y un entregable verificable; 4 de los 6 no necesitan programar.
+Cada rol tiene una tarea cerrada y un entregable verificable; 4 de los 5 no necesitan programar.
+El código lo lleva el equipo de punta a punta, sin revisión externa.
 
 | Rol | Responsable | Tareas | Entregable |
 | :--- | :--- | :--- | :--- |
-| Coordinador e integrador | Luis | Servidor, compilar e instalar la app, commits, dirigir la visita de campo | Rama integrada y app instalada |
-| Revisor del backend | Antony | Revisar los cambios (sección 6), correr las pruebas, aprobar la fusión a `main` | Pull request revisado y fusionado |
+| Coordinador e integrador | Luis | Servidor, compilar e instalar la app, commits, correr las pruebas, fusionar a `main`, dirigir la visita de campo | Rama integrada y fusionada, app instalada |
 | Calibrador 1 | Por asignar | Calibrar S301 y el pasadizo que falta | Puntos con ✓ en la app |
 | Calibrador 2 y probador | Por asignar | Calibrar los mismos puntos con otro modelo de móvil; prueba de precisión | 2 min grabados en cada punto de prueba |
 | Redactor del informe | Por asignar | Antecedentes, resultados de campo con la tabla del evaluador, trabajo futuro | Capítulos actualizados |
@@ -89,23 +104,23 @@ Cada rol tiene una tarea cerrada y un entregable verificable; 4 de los 6 no nece
 
 - [ ] Commits de las mejoras de la sección 2 (Luis)
 - [ ] Instalar la app nueva por USB en los móviles de prueba y desactivar la limitación de Wi-Fi (Luis)
-- [ ] Revisar y aprobar el pull request (Antony)
 - [ ] Visita de campo, una tarde: calibrar los 8 puntos y recalibrar la Puerta 2 de S303, prueba de
-      precisión y prueba de asistencia; grabar el video de la demo (ver `docs/GUIA_DE_CAMPO.md`)
+      precisión y prueba de asistencia; probar la guía por voz y el registro con el móvil bloqueado;
+      grabar el video de la demo (ver `docs/GUIA_DE_CAMPO.md`)
 
 **Semana 2**
 
 - [ ] Correr `evaluate_field_scans.py` y sacar la tabla de precisión real (Luis)
-- [ ] Decidir si se activan `IPS_WKNN_COMMON_APS` e `IPS_WKNN_DEVICE_OFFSET` según esa tabla (Luis y Antony)
+- [ ] Decidir si se activan `IPS_WKNN_COMMON_APS` e `IPS_WKNN_DEVICE_OFFSET` según esa tabla (Luis)
 - [ ] Actualizar el informe con resultados de campo y antecedentes (redactor)
 - [ ] Diapositivas y ensayo de la demo (presentación)
-- [ ] Fusionar a `main` (Antony)
+- [ ] Pasar las pruebas y fusionar a `main` (Luis)
 
 ---
 
-## 6. Revisión de Antony
+## 6. Cambios en el código y sus pruebas
 
-Cambios que tocan su código o su diseño, con sus pruebas:
+Referencia para revisar o tocar cada cambio:
 
 | Cambio | Dónde | Pruebas |
 | :--- | :--- | :--- |
@@ -116,13 +131,14 @@ Cambios que tocan su código o su diseño, con sus pruebas:
 | Escaneos vacíos y repetidos, rectángulo del aula, comparación robusta | `websocket_handlers.py`, `wknn_locator.py` | `test_device_robust_positioning.py` |
 | Grabación de escaneos y evaluador | `services/scan_recorder.py`, `calibration_tools/evaluate_field_scans.py` | `test_field_scan_recording.py` |
 | App: lista de puntos, captura automática, coma decimal, «Recalibrar», «Estoy en este punto» | `mobile_app/android_client/` | Compilación |
+| App: estado de asistencia, avisos de escaneo, servicio en primer plano y guía por voz | `ui/MainActivity.kt`, `tracking/` | Compilación y prueba en un Huawei |
+| Tablero: los botones protegidos envían el token; quitar alumnos de pruebas anteriores | `frontend_stations/js/station_app.js`, `routes_attendance.py` | `test_dashboard_cleanup.py` |
 
 ---
 
 ## 7. Decisiones abiertas
 
 - [ ] ¿`POST /calibration/record` y `PUT /building/room/{id}/position` exigen siempre el token de administrador?
-- [ ] El botón «Reiniciar» del tablero no envía el token: con `IPS_ADMIN_TOKEN` definido, el servidor lo rechaza (401). Hoy se reinicia con `curl`.
 - [ ] Añadir `httpx2` a un `requirements` de desarrollo, para que todos puedan correr las pruebas.
 - [ ] Confirmar que los pisos 1 y 4 son iguales al 3.º (el 2.º se confirmó con su plano).
 - [ ] Medir las 4 cotas marcadas como VERIFICAR en `data/planos/EPCC_nivel3.dwg`: baños, sala de estudios, vestíbulo y fondo de la escalera este. Ninguna afecta a las aulas ni al pasadizo.
@@ -132,8 +148,7 @@ Cambios que tocan su código o su diseño, con sus pruebas:
 ## 8. Trabajo futuro (fuera de la entrega)
 
 - Seguridad para producción: TLS y protección de todos los endpoints.
-- Padrón real de alumnos guardado en disco; borrar del tablero a los alumnos de pruebas anteriores
-  (hoy «Reiniciar» solo los pone en Ausente); corregir la tasa de asistencia que pasa del 100 %.
+- Padrón real de alumnos guardado en disco; corregir la tasa de asistencia que pasa del 100 %.
 - Calibrar los pisos 1, 2 y 4, y la navegación completa entre pisos por las escaleras.
 - Activar la comparación robusta entre teléfonos si la medición de campo la respalda.
 - Plano 2D con la posición en vivo en el tablero, y un QR para conectar el móvil sin teclear la IP.
