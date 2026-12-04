@@ -89,8 +89,10 @@ class TestKalmanSwitchIsHonoured(IsolatedAppStateMixin, unittest.TestCase):
             with self.client.websocket_connect("/ws/mobile/EST_08") as ws:
                 posiciones = []
                 # Varias lecturas: el filtro solo diverge del crudo a partir de la segunda,
-                # porque la primera inicializa su estado con el propio valor medido.
-                for t, rssi in enumerate([-40.0, -75.0, -75.0, -75.0], start=1):
+                # porque la primera inicializa su estado con el propio valor medido. Varían
+                # ligeramente, como escaneos reales: uno idéntico al anterior se descarta como
+                # repetido (WKNNConfig.skip_repeated_scans).
+                for t, rssi in enumerate([-40.0, -75.0, -74.0, -76.0], start=1):
                     ws.send_json({
                         "timestamp": 1000.0 + t * 1.5,
                         "target_room_id": "S302",

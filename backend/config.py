@@ -121,6 +121,21 @@ class WKNNConfig:
     device_offset_alpha: float = 0.1           # Peso de cada lectura nueva en la media móvil
     max_device_offset_dbm: float = 15.0        # Cota, para no absorber diferencias reales
 
+    # Escaneos que no son una lectura nueva (prueba de campo del 06/11).
+    #
+    # Sin ubicación o sin permiso, Android entrega escaneos vacíos. El servidor los ubicaba en
+    # el piso 1, en la posición por defecto, y contaban como "fuera del aula". Por debajo de
+    # `min_scan_networks` redes el escaneo se descarta. Lo visto en campo eran escaneos con 0
+    # redes; subirlo descartaría también escaneos pobres pero reales.
+    #
+    # Con la limitación de búsqueda Wi-Fi, Android repite el último escaneo hasta que vuelve a
+    # escanear (cada 30-110 s en el Redmi de la prueba). La app lo reenvía cada 1,5 s y cada
+    # copia contaba como una lectura: una sola estimación mala "duraba" un minuto y bastaba para
+    # marcar una salida falsa, y una buena confirmaba la asistencia por triplicado. Con
+    # `skip_repeated_scans`, un escaneo idéntico al anterior solo mantiene viva la sesión.
+    min_scan_networks: int = 1
+    skip_repeated_scans: bool = True
+
 
 @dataclass(frozen=True)
 class AttendanceConfig:
@@ -169,10 +184,24 @@ class AttendanceConfig:
     # oscila, y una sola lectura fuera no significa que el alumno se haya ido. 0 lo desactiva.
     exit_grace_seconds: float = 60.0
 
+    # Lecturas nuevas seguidas que exige cada cambio tras la confirmación. Un minuto de reloj no
+    # basta: con escaneos lentos, un minuto puede ser una sola estimación mala. Salir exige
+    # además del tiempo de gracia `exit_confirmation_scans` lecturas fuera, y regresar
+    # `return_confirmation_scans` lecturas dentro, para cortar el vaivén Presente <-> Salió.
+    exit_confirmation_scans: int = 3
+    return_confirmation_scans: int = 2
+
     # Radios geométricos de decisión, en metros, medidos desde el centro del aula.
     # Antes estaban incrustados como literales en AttendanceTrackerService.
     classroom_radius_meters: float = 4.0      # Cubre el 100% de la huella del aula
     approaching_radius_meters: float = 9.0
+
+    # Si el modelo del edificio da el rectángulo del aula (`Room.bounds`), "dentro" significa
+    # dentro de sus paredes y no a menos de `classroom_radius_meters` del centro. El círculo de
+    # 4 m no cubre el aula real de la EPCC (7,85 x 9,98 m): desde la puerta (y = 0) el centro
+    # queda a 5 m y nadie sentado junto al pasadizo contaba como presente. El margen amplía el
+    # rectángulo para absorber el error de posición; 0 lo ajusta a las paredes.
+    room_bounds_margin_meters: float = 0.0
 
 
 def _resolve_origins() -> List[str]:

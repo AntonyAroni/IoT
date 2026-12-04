@@ -46,6 +46,17 @@ class AttendanceTrackerService:
         """
         return -40.0 - 25.0 * (max(0.5, distance_meters) / 3.0)
 
+    def register_heartbeat(self, student_id: str, room_id: str) -> None:
+        """
+        El móvil sigue conectado pero no trae una lectura nueva (escaneo repetido o vacío).
+
+        Mantiene viva la racha de permanencia, cuyo hueco máximo se mide entre mensajes, sin
+        contar la lectura ni dentro ni fuera del aula.
+        """
+        record = self.attendance_repo.get_record(student_id, room_id)
+        if record is not None:
+            record.last_seen = time.time()
+
     def process_student_presence(
         self,
         student_id: str,
@@ -54,7 +65,8 @@ class AttendanceTrackerService:
         target_room_id: str,
         target_room_floor: int,
         target_room_center: Point2D,
-        strongest_rssi_to_room_ap: Optional[float] = None
+        strongest_rssi_to_room_ap: Optional[float] = None,
+        target_room_bounds: Optional[Tuple[float, float, float, float]] = None
     ) -> Tuple[AttendanceRecord, bool, Optional[str]]:
         """
         Evalúa la proximidad del estudiante respecto a su salón de clase asignado.
@@ -99,7 +111,16 @@ class AttendanceTrackerService:
         # ------------------------------------------------------------------
         # Evaluación de zonas
         # ------------------------------------------------------------------
-        within_classroom_radius = distance_to_center <= self.config.classroom_radius_meters
+        if target_room_bounds is not None:
+            # Dentro de las paredes del aula, si el modelo las conoce (ver `room_bounds_margin_meters`).
+            x_min, y_min, x_max, y_max = target_room_bounds
+            margin = self.config.room_bounds_margin_meters
+            within_classroom_radius = on_target_floor and (
+                x_min - margin <= position.x <= x_max + margin
+                and y_min - margin <= position.y <= y_max + margin
+            )
+        else:
+            within_classroom_radius = distance_to_center <= self.config.classroom_radius_meters
         within_approaching_radius = distance_to_center <= self.config.approaching_radius_meters
         above_classroom_threshold = effective_rssi >= self.config.classroom_threshold_dbm
         above_approaching_threshold = effective_rssi >= self.config.approaching_threshold_dbm
@@ -233,9 +254,10 @@ class AttendanceTrackerService:
         """
         Presente <-> Salió del aula, para un alumno con la asistencia ya confirmada.
 
-        Solo cuenta como salida una racha continuada fuera del aula de al menos
-        `exit_grace_seconds`; una lectura dentro la interrumpe. Así una posición mal estimada de
-        vez en cuando no marca como ido a quien sigue sentado.
+        Salir exige una racha continuada fuera del aula de al menos `exit_grace_seconds` y de
+        `exit_confirmation_scans` lecturas; una lectura dentro la interrumpe. Regresar exige
+        `return_confirmation_scans` lecturas seguidas dentro. Así una posición mal estimada de
+        vez en cuando no marca como ido a quien sigue sentado, ni lo devuelve al aula.
         """
         grace = self.config.exit_grace_seconds
         if grace <= 0:
@@ -243,21 +265,29 @@ class AttendanceTrackerService:
 
         if is_in_classroom_zone:
             record.outside_since = None
+            record.outside_streak = 0
             if record.status == AttendanceStatus.LEFT_ROOM:
+                record.inside_streak += 1
+                if record.inside_streak < self.config.return_confirmation_scans:
+                    return False, None
                 away = now - record.left_at if record.left_at else 0.0
                 record.status = AttendanceStatus.PRESENT_CONFIRMED
                 record.left_at = None
+                record.inside_streak = 0
                 return True, (
                     f"↩️ REGRESÓ: {record.student_name} volvió a {target_room_id} "
                     f"tras {away / 60:.0f} min fuera."
                 )
             return False, None
 
+        record.inside_streak = 0
+        record.outside_streak += 1
         if record.outside_since is None:
             record.outside_since = now
 
         if (record.status == AttendanceStatus.PRESENT_CONFIRMED
-                and now - record.outside_since >= grace):
+                and now - record.outside_since >= grace
+                and record.outside_streak >= self.config.exit_confirmation_scans):
             record.status = AttendanceStatus.LEFT_ROOM
             record.left_at = record.outside_since
             return True, (

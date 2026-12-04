@@ -104,7 +104,8 @@ def create_epcc_graph() -> Tuple[BuildingGraph, Dict[int, Floor]]:
             _add(graph, room_id, f"Salón {f}{suffix}", f, center.x, center.y, NodeType.ROOM)
             graph.add_edge(room_id, access_id)
             rooms.append(Room(id=room_id, name=f"Aula {f}{suffix}", floor_number=f, center=center,
-                              entrance=Point2D(cx, 0.0), access_node_id=access_id))
+                              entrance=Point2D(cx, 0.0), access_node_id=access_id,
+                              bounds=(x0, 0.0, x1, ROOM_DEPTH_M)))
 
         stairs = [
             Staircase(id=stair_id, floor_number=f, position=pos,

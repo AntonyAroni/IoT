@@ -3,7 +3,7 @@ Entidades del Dominio: Modelado Físico y Topológico del Edificio Escolar.
 Representa pisos, salones, pasillos, descansos de escalera y coordenadas 2D.
 """
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 @dataclass(frozen=True)
 class Point2D:
@@ -25,6 +25,9 @@ class Room:
     center: Point2D         # Centro geométrico del aula
     entrance: Point2D       # Punto de entrada / puerta de acceso
     access_node_id: str     # ID del nodo en el grafo que da acceso al salón
+    # Rectángulo del aula (x_min, y_min, x_max, y_max) cuando el modelo lo conoce. Sin él, la
+    # asistencia decide por distancia al centro.
+    bounds: Optional[Tuple[float, float, float, float]] = None
 
 @dataclass(frozen=True)
 class Staircase:

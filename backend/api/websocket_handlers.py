@@ -203,6 +203,11 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
     # expresar el progreso como fracción del trayecto ya recorrido.
     route_origin_distance: dict = {}
 
+    # Último escaneo procesado y últimas respuestas, para reconocer y cubrir los repetidos.
+    last_scan_signature = None
+    last_mobile_feedback = None
+    last_laptop_event = None
+
     try:
         while True:
             raw_text = await websocket.receive_text()
@@ -230,12 +235,45 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
             attendance_node = graph.get_node(attendance_room_id)
             attendance_floor = attendance_node.floor_number if attendance_node else 3
             attendance_center = attendance_node.position if attendance_node else Point2D(10.0, 2.0)
+            attendance_bounds = next(
+                (r.bounds for fl in app_state.floors.values() for r in fl.rooms if r.id == attendance_room_id),
+                None,
+            )
+
+            raw_readings = {k.lower(): float(v) for k, v in readings.items()}
+
+            # Un escaneo vacío o repetido no es una lectura nueva (ver WKNNConfig.min_scan_networks
+            # y skip_repeated_scans): no se ubica ni cuenta para la asistencia. Solo mantiene viva
+            # la sesión y repite el último estado, para que el móvil y el tablero sigan "en línea".
+            # El destino forma parte de la firma: cambiarlo debe recalcular la ruta aunque el
+            # escaneo sea el mismo.
+            signature = (target_room_id, tuple(sorted(raw_readings.items())))
+            is_empty = len(raw_readings) < config.wknn.min_scan_networks
+            is_repeated = config.wknn.skip_repeated_scans and signature == last_scan_signature
+            if is_empty or is_repeated:
+                tracker.register_heartbeat(student_id, attendance_room_id)
+                # Cada mensaje del móvil recibe respuesta. Sin un estado previo que repetir se
+                # avisa del motivo; la app ignora los eventos que no son `location_update`.
+                if last_mobile_feedback is not None:
+                    await websocket.send_text(json.dumps({**last_mobile_feedback, "timestamp": timestamp}))
+                else:
+                    await websocket.send_text(json.dumps({
+                        "event": "scan_ignored",
+                        "timestamp": timestamp,
+                        "reason": "sin_redes" if is_empty else "escaneo_repetido",
+                    }))
+                if last_laptop_event is not None and last_laptop_event["room_id"] == attendance_room_id:
+                    await manager.broadcast_to_room(
+                        attendance_room_id,
+                        {**last_laptop_event["event"], "timestamp": timestamp, "audit_message": None},
+                    )
+                continue
+            last_scan_signature = signature
 
             # 0. Filtrado de Kalman 1D por BSSID para atenuar fluctuaciones por multi-trayecto.
             # `enable_kalman_filter` estaba declarado en la configuración pero no se consultaba
             # en ninguna parte, de modo que el filtro se aplicaba siempre y el interruptor no
             # hacía nada.
-            raw_readings = {k.lower(): float(v) for k, v in readings.items()}
             if config.wknn.enable_kalman_filter:
                 filtered_readings = kalman_filter.filter_readings(raw_readings, timestamp)
             else:
@@ -285,7 +323,8 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
                 target_room_id=attendance_room_id,
                 target_room_floor=attendance_floor,
                 target_room_center=attendance_center,
-                strongest_rssi_to_room_ap=room_ap_rssi
+                strongest_rssi_to_room_ap=room_ap_rssi,
+                target_room_bounds=attendance_bounds
             )
 
             # 5. Respuesta en tiempo real hacia el Móvil con alta resolución métrica
@@ -304,6 +343,7 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
                 "attendance_room_id": attendance_room_id
             }
             await websocket.send_text(json.dumps(mobile_feedback))
+            last_mobile_feedback = mobile_feedback
 
             # 6. Notificación reactiva a la Laptop del Salón si hubo cambio de estado o proximidad
             dist_to_room = round(est_pos.distance_to(attendance_center), 2) if detected_floor == attendance_floor else 99.0
@@ -324,6 +364,7 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
                 "audit_message": audit_msg
             }
             await manager.broadcast_to_room(attendance_room_id, laptop_event)
+            last_laptop_event = {"room_id": attendance_room_id, "event": laptop_event}
 
             # 7. Telemetría global para Administrador
             await manager.broadcast_admin({

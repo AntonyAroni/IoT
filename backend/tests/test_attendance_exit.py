@@ -49,7 +49,8 @@ class TestAttendanceExit(unittest.TestCase):
         record = self._confirm()
         confirmed_at = record.confirmed_at
         self._read(1100.0, OUTSIDE)
-        record, changed, msg = self._read(1220.0, OUTSIDE)  # 120 s fuera
+        self._read(1160.0, OUTSIDE)
+        record, changed, msg = self._read(1220.0, OUTSIDE)  # 120 s y 3 lecturas fuera
         self.assertTrue(changed)
         self.assertEqual(record.status, AttendanceStatus.LEFT_ROOM)
         self.assertEqual(record.left_at, 1100.0)            # cuándo salió, no cuándo se detectó
@@ -66,10 +67,32 @@ class TestAttendanceExit(unittest.TestCase):
         self.assertEqual(record.status, AttendanceStatus.PRESENT_CONFIRMED)
         self.assertEqual(record.outside_since, 1230.0)
 
-    def test_return_restores_present(self):
+    def _leave(self):
+        self._confirm()
+        for t in (1100.0, 1160.0, 1220.0):
+            record, _, _ = self._read(t, OUTSIDE)
+        self.assertEqual(record.status, AttendanceStatus.LEFT_ROOM)
+
+    def test_exit_needs_several_readings_not_only_time(self):
+        """Caso de campo (06/11): un solo escaneo malo que "dura" un minuto no es una salida."""
         self._confirm()
         self._read(1100.0, OUTSIDE)
-        self._read(1220.0, OUTSIDE)
+        record, changed, _ = self._read(1300.0, OUTSIDE)   # 200 s, pero solo 2 lecturas
+        self.assertEqual(record.status, AttendanceStatus.PRESENT_CONFIRMED)
+        self.assertFalse(changed)
+
+    def test_one_reading_inside_does_not_undo_an_exit(self):
+        self._leave()
+        record, changed, _ = self._read(1300.0, INSIDE)
+        self.assertEqual(record.status, AttendanceStatus.LEFT_ROOM)
+        self.assertFalse(changed)
+        record, _, _ = self._read(1310.0, OUTSIDE)          # la racha dentro se rompe
+        record, _, _ = self._read(1320.0, INSIDE)
+        self.assertEqual(record.status, AttendanceStatus.LEFT_ROOM)
+
+    def test_return_restores_present(self):
+        self._leave()
+        self._read(1390.0, INSIDE)
         record, changed, msg = self._read(1400.0, INSIDE)
         self.assertTrue(changed)
         self.assertEqual(record.status, AttendanceStatus.PRESENT_CONFIRMED)
@@ -80,6 +103,7 @@ class TestAttendanceExit(unittest.TestCase):
     def test_other_floor_counts_as_outside(self):
         self._confirm()
         self._read(1100.0, INSIDE, floor=2)
+        self._read(1160.0, INSIDE, floor=2)
         record, _, _ = self._read(1220.0, INSIDE, floor=2)
         self.assertEqual(record.status, AttendanceStatus.LEFT_ROOM)
 

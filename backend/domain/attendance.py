@@ -66,6 +66,9 @@ class AttendanceRecord:
     # gracia. Ambos vuelven a None si el alumno regresa.
     outside_since: Optional[float] = None
     left_at: Optional[float] = None
+    # Lecturas seguidas fuera (para salir) y dentro (para regresar) de la racha actual.
+    outside_streak: int = 0
+    inside_streak: int = 0
 
     # Marcas de tiempo de las lecturas que cumplen el criterio de aula y forman la racha actual.
     # Antes solo se guardaba un contador, que permite exigir "N lecturas seguidas" pero no
@@ -110,7 +113,9 @@ class AttendanceRecord:
             "rssi_is_measured": self.rssi_is_measured,
             "window_sample_times": self.window_sample_times,
             "outside_since": self.outside_since,
-            "left_at": self.left_at
+            "left_at": self.left_at,
+            "outside_streak": self.outside_streak,
+            "inside_streak": self.inside_streak
         }
 
     @classmethod
@@ -140,5 +145,7 @@ class AttendanceRecord:
             rssi_is_measured=data.get("rssi_is_measured", False),
             window_sample_times=list(sample_times),
             outside_since=data.get("outside_since"),
-            left_at=data.get("left_at")
+            left_at=data.get("left_at"),
+            outside_streak=data.get("outside_streak", 0),
+            inside_streak=data.get("inside_streak", 0)
         )
