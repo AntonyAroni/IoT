@@ -68,6 +68,10 @@ class IAttendanceRepository(Protocol):
         """Registra un alumno en el padrón escolar."""
         ...
 
+    def delete_record(self, student_id: str, room_id: str) -> bool:
+        """Quita el registro de un alumno en un aula. Devuelve False si no existía."""
+        ...
+
     def load_from_file(self, filepath: str) -> None:
         """Carga los registros de asistencia persistidos en disco."""
         ...

@@ -21,6 +21,7 @@ from backend.tests.helpers import IsolatedAppStateMixin
 DESTRUCTIVE_REQUESTS = [
     ("delete", "/api/v1/calibration/radio-map", None),
     ("post", "/api/v1/attendance/room/S302/reset", None),
+    ("post", "/api/v1/attendance/room/S302/purge", None),
 ]
 
 

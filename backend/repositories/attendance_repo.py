@@ -105,6 +105,12 @@ class InMemoryAttendanceRepository(IAttendanceRepository):
         if (time.time() - self._last_write_at) >= self.write_debounce_seconds:
             self.flush()
 
+    def delete_record(self, student_id: str, room_id: str) -> bool:
+        if self._records.pop(self._key(student_id, room_id), None) is None:
+            return False
+        self.flush()
+        return True
+
     def get_room_records(self, room_id: str) -> List[AttendanceRecord]:
         return [
             rec for rec in self._records.values()

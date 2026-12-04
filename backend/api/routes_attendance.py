@@ -2,6 +2,8 @@
 Controlador HTTP: Consulta y Gestión de Asistencia Escolar.
 Permite que el Dashboard de Aula en la laptop consulte el padrón y estados en tiempo real.
 """
+import time
+
 from fastapi import APIRouter, Depends, HTTPException
 from .security import require_admin
 from typing import List, Dict, Any
@@ -48,6 +50,37 @@ def reset_room_attendance(room_id: str, repo: IAttendanceRepository = Depends(ge
         r.last_rssi = None
         repo.save_record(r)
     return {"status": "success", "message": f"Asistencia del aula {room_id} reiniciada."}
+
+# Un alumno con lecturas en este margen sigue conectado y no se considera de una prueba anterior.
+RECENT_ACTIVITY_SECONDS = 300.0
+
+@router.delete("/room/{room_id}/student/{student_id}", dependencies=[Depends(require_admin)])
+def remove_student_from_room(room_id: str, student_id: str,
+                             repo: IAttendanceRepository = Depends(get_attendance_repo)) -> Dict[str, Any]:
+    """Quita a un alumno del tablero del aula (su registro, no del padrón)."""
+    if not repo.delete_record(student_id, room_id):
+        raise HTTPException(status_code=404, detail=f"'{student_id}' no tiene registro en {room_id}.")
+    return {"status": "success", "removed": [student_id]}
+
+@router.post("/room/{room_id}/purge", dependencies=[Depends(require_admin)])
+def purge_room_leftovers(room_id: str, repo: IAttendanceRepository = Depends(get_attendance_repo)) -> Dict[str, Any]:
+    """
+    Quita del tablero a los alumnos de pruebas anteriores.
+
+    «Reiniciar» los deja como ausentes, y tras cada prueba la lista se llenaba de nombres que ya
+    no estaban (alex, Jhonatan, EST_11...). Se quitan los registros de quien no está matriculado
+    en el aula en el padrón y no ha enviado lecturas en los últimos minutos; los matriculados se
+    quedan aunque estén ausentes, porque son la lista de la clase.
+    """
+    now = time.time()
+    removed = []
+    for record in repo.get_room_records(room_id):
+        student = repo.get_student(record.student_id)
+        enrolled = student is not None and not student.auto_registered and student.enrolled_room == room_id
+        recent = now - (record.last_seen or 0.0) < RECENT_ACTIVITY_SECONDS
+        if not enrolled and not recent and repo.delete_record(record.student_id, room_id):
+            removed.append(record.student_id)
+    return {"status": "success", "removed": removed}
 
 @router.get("/students")
 def get_all_students(repo: IAttendanceRepository = Depends(get_attendance_repo)) -> List[Dict[str, Any]]:

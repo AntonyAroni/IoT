@@ -29,6 +29,36 @@ class StationDashboardApp {
     setInterval(() => { if (this.records.size > 0) this._renderTable(); }, SIGNAL_REFRESH_MS);
   }
 
+  /**
+   * Petición a una operación protegida (reiniciar, borrar puntos...). Antes se enviaban sin la
+   * cabecera X-Admin-Token y, con el servidor arrancado con IPS_ADMIN_TOKEN, todas devolvían
+   * 401. Si el servidor rechaza el token (o no hay ninguno guardado), se pide una vez, se
+   * recuerda en este navegador y se reintenta.
+   */
+  async adminFetch(url, options = {}) {
+    const send = () => fetch(url, {
+      ...options,
+      headers: { ...(options.headers || {}), 'X-Admin-Token': this._loadAdminToken() },
+    });
+    let res = await send();
+    if (res.status === 401) {
+      const token = window.prompt('Esta acción requiere el token de administrador del servidor (IPS_ADMIN_TOKEN):');
+      if (!token) return res;
+      this._saveAdminToken(token.trim());
+      res = await send();
+      if (res.status === 401) this._saveAdminToken('');
+    }
+    return res;
+  }
+
+  _loadAdminToken() {
+    try { return localStorage.getItem('ips_admin_token') || ''; } catch (e) { return ''; }
+  }
+
+  _saveAdminToken(token) {
+    try { localStorage.setItem('ips_admin_token', token); } catch (e) { /* sin almacenamiento: se pedirá otra vez */ }
+  }
+
   _getRoomFromUrl() {
     const params = new URLSearchParams(window.location.search);
     return params.get('room');
@@ -68,6 +98,13 @@ class StationDashboardApp {
     document.getElementById('btnSimDoor').addEventListener('click', () => this.simulateEvent('AT_DOOR', -53.0, 2.8));
     document.getElementById('btnSimConfirm').addEventListener('click', () => this.simulateEvent('PRESENT_CONFIRMED', -46.0, 1.2));
     document.getElementById('btnResetRoom').addEventListener('click', () => this.resetRoomAttendance());
+    document.getElementById('btnPurgeRoom').addEventListener('click', () => this.purgeOldStudents());
+
+    // Botón "×" de cada fila de la tabla (delegado: las filas se repintan cada 2 s).
+    this.tableBody.addEventListener('click', (e) => {
+      const button = e.target.closest('button[data-remove-student]');
+      if (button) this.removeStudent(button.dataset.removeStudent);
+    });
 
     // Botón y Filtros de Puntos de Calibración
     const btnManagePoints = document.getElementById('btnManagePoints');
@@ -331,7 +368,7 @@ class StationDashboardApp {
     this.tableBody.replaceChildren();
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 6;
+    td.colSpan = 7;
     td.setAttribute('style', 'text-align: center; color: #9ca3af;');
     td.textContent = message;
     tr.appendChild(td);
@@ -406,6 +443,14 @@ class StationDashboardApp {
       ));
       tr.appendChild(this._buildCell(rssiStr, { style: 'font-family: monospace; color: #38bdf8;' }));
       tr.appendChild(this._buildCell(timeStr, { style: 'color: #9ca3af;' }));
+      const removeCell = document.createElement('td');
+      const removeButton = document.createElement('button');
+      removeButton.className = 'btn-remove-student';
+      removeButton.textContent = '×';
+      removeButton.title = `Quitar a ${r.student_id} del tablero`;
+      removeButton.dataset.removeStudent = r.student_id;
+      removeCell.appendChild(removeButton);
+      tr.appendChild(removeCell);
       fragment.appendChild(tr);
     });
 
@@ -613,7 +658,7 @@ class StationDashboardApp {
       isDanger: true,
       onConfirm: async () => {
         try {
-          const res = await fetch(`/api/v1/calibration/point/${encodeURIComponent(rpId)}`, {
+          const res = await this.adminFetch(`/api/v1/calibration/point/${encodeURIComponent(rpId)}`, {
             method: 'DELETE'
           });
           if (res.ok) {
@@ -639,7 +684,7 @@ class StationDashboardApp {
       isDanger: true,
       onConfirm: async () => {
         try {
-          const res = await fetch('/api/v1/calibration/radio-map', { method: 'DELETE' });
+          const res = await this.adminFetch('/api/v1/calibration/radio-map', { method: 'DELETE' });
           if (res.ok) {
             this.logAudit('🚨 Radio-mapa vaciado por completo. Base de datos en 0 puntos para mapeo inicial.');
             await this.loadCalibrationPoints();
@@ -663,7 +708,7 @@ class StationDashboardApp {
       isDanger: false,
       onConfirm: async () => {
         try {
-          const res = await fetch('/api/v1/calibration/restore-baseline', { method: 'POST' });
+          const res = await this.adminFetch('/api/v1/calibration/restore-baseline', { method: 'POST' });
           const data = await res.json();
           if (res.ok && data.status === 'success') {
             this.logAudit(`🔄 ${data.message}`);
@@ -687,7 +732,7 @@ class StationDashboardApp {
       isDanger: true,
       onConfirm: async () => {
         try {
-          const resp = await fetch(`/api/v1/attendance/room/${this.currentRoom}/reset`, { method: 'POST' });
+          const resp = await this.adminFetch(`/api/v1/attendance/room/${this.currentRoom}/reset`, { method: 'POST' });
           if (resp.ok) {
             this.records.forEach(r => {
               r.status = 'ABSENT';
@@ -700,12 +745,75 @@ class StationDashboardApp {
             this._renderTable();
             this._updateMetrics();
             this.logAudit(`🔄 Se ha reiniciado la asistencia para el ${this.currentRoom}.`);
+          } else {
+            this.logAudit(`No se pudo reiniciar ${this.currentRoom} (HTTP ${resp.status}).`);
           }
         } catch (e) {
           console.error("Error al reiniciar aula:", e);
         }
       }
     });
+  }
+
+  /**
+   * Quita del tablero a los alumnos de pruebas anteriores: los que no están matriculados en el
+   * aula y no envían lecturas desde hace unos minutos. Los matriculados se quedan.
+   */
+  purgeOldStudents() {
+    this.showConfirmDialog({
+      title: `Quitar alumnos de prueba - Aula ${this.currentRoom}`,
+      message: 'Se quitarán del tablero los alumnos que no están matriculados en esta aula y no envían lecturas desde hace 5 minutos.',
+      warningText: 'Los alumnos matriculados y los conectados ahora se quedan.',
+      confirmText: 'Sí, quitar',
+      isDanger: true,
+      onConfirm: async () => {
+        try {
+          const resp = await this.adminFetch(`/api/v1/attendance/room/${this.currentRoom}/purge`, { method: 'POST' });
+          if (!resp.ok) {
+            this.logAudit(`No se pudo limpiar ${this.currentRoom} (HTTP ${resp.status}).`);
+            return;
+          }
+          const data = await resp.json();
+          data.removed.forEach(id => this._forgetStudent(id));
+          this.logAudit(data.removed.length
+            ? `Quitados del tablero: ${data.removed.join(', ')}.`
+            : 'No había alumnos de pruebas anteriores que quitar.');
+        } catch (e) {
+          console.error("Error al limpiar el aula:", e);
+        }
+      }
+    });
+  }
+
+  /** Quita a un alumno concreto del tablero del aula (no del padrón). */
+  removeStudent(studentId) {
+    this.showConfirmDialog({
+      title: `Quitar a ${studentId}`,
+      message: `${studentId} desaparecerá del tablero de ${this.currentRoom}. Si vuelve a enviar lecturas, aparecerá de nuevo como ausente.`,
+      confirmText: 'Sí, quitar',
+      isDanger: true,
+      onConfirm: async () => {
+        try {
+          const path = `/api/v1/attendance/room/${this.currentRoom}/student/${encodeURIComponent(studentId)}`;
+          const resp = await this.adminFetch(path, { method: 'DELETE' });
+          if (resp.ok || resp.status === 404) {
+            this._forgetStudent(studentId);
+            this.logAudit(`Quitado del tablero: ${studentId}.`);
+          } else {
+            this.logAudit(`No se pudo quitar a ${studentId} (HTTP ${resp.status}).`);
+          }
+        } catch (e) {
+          console.error("Error al quitar alumno:", e);
+        }
+      }
+    });
+  }
+
+  _forgetStudent(studentId) {
+    this.records.delete(studentId);
+    this.radar.clearTarget(studentId);
+    this._renderTable();
+    this._updateMetrics();
   }
 
   openMapRoomModal() {
