@@ -107,7 +107,7 @@
                     android:id="@+id/tvTargetRoomInfo"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Destino: Aula S302"
+                    android:text="Tu aula: —"
                     android:textColor="#94a3b8"
                     android:textSize="11sp"
                     android:layout_marginTop="2dp" />
@@ -123,6 +123,57 @@
                 android:textColor="#ffffff"
                 android:paddingLeft="12dp"
                 android:paddingRight="12dp" />
+        </LinearLayout>
+
+        <!-- Aviso: el móvil no puede medir (ubicación, permiso, Wi-Fi o escaneo limitado) -->
+        <TextView
+            android:id="@+id/tvScanWarning"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#78350f"
+            android:textColor="#fde68a"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:padding="14dp"
+            android:layout_marginTop="16dp"
+            android:visibility="gone" />
+
+        <!-- Tarjeta de Asistencia -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="#111827"
+            android:padding="20dp"
+            android:layout_marginTop="16dp"
+            android:elevation="4dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="ASISTENCIA"
+                android:textColor="#9ca3af"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvAttendanceStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="⚪ Esperando señal…"
+                android:textColor="#94a3b8"
+                android:textSize="22sp"
+                android:textStyle="bold"
+                android:layout_marginTop="8dp" />
+
+            <TextView
+                android:id="@+id/tvAttendanceDetail"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Mantén la app abierta para registrar tu asistencia"
+                android:textColor="#cbd5e1"
+                android:textSize="13sp"
+                android:layout_marginTop="4dp" />
         </LinearLayout>
 
         <!-- Tarjeta de Pista Activa -->
@@ -170,16 +221,6 @@
                 android:text="Calculando distancia..."
                 android:textColor="#38bdf8"
                 android:textSize="14sp"
-                android:layout_marginTop="8dp" />
-
-            <TextView
-                android:id="@+id/tvAttendanceStatus"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Estado: ABSENT"
-                android:textColor="#fbbf24"
-                android:textSize="14sp"
-                android:textStyle="bold"
                 android:layout_marginTop="8dp" />
         </LinearLayout>
 

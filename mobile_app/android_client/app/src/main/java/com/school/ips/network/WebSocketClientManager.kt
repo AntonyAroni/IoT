@@ -14,7 +14,9 @@ data class MobileNavigationFeedback(
     val progressPercentage: Double,
     val distanceMeters: Double,
     val hasArrived: Boolean,
-    val attendanceStatus: String
+    val attendanceStatus: String,
+    /** Aula donde el servidor evalúa la asistencia: la asignada al alumno, no el destino. */
+    val attendanceRoomId: String
 )
 
 /**
@@ -86,7 +88,8 @@ class WebSocketClientManager(
                                 progressPercentage = json.optDouble("progress_percentage", 0.0),
                                 distanceMeters = json.optDouble("distance_meters", 0.0),
                                 hasArrived = json.optBoolean("has_arrived", false),
-                                attendanceStatus = json.optString("attendance_status", "ABSENT")
+                                attendanceStatus = json.optString("attendance_status", "ABSENT"),
+                                attendanceRoomId = json.optString("attendance_room_id", "")
                             )
                             handler.post { onFeedbackReceived(feedback) }
                         }

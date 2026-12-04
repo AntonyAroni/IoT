@@ -44,6 +44,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvDistance: TextView
     private lateinit var progressBarNav: ProgressBar
     private lateinit var tvAttendanceStatus: TextView
+    private lateinit var tvAttendanceDetail: TextView
+    private lateinit var tvScanWarning: TextView
+
+    // Aula donde el servidor evalúa la asistencia (la asignada), tal como la informa.
+    private var attendanceRoomId: String = ""
+
+    // Salud del escaneo, para avisar al alumno cuando su móvil no puede medir. En campo, móviles
+    // sin ubicación, sin permiso o con la limitación de escaneo activa parecían funcionar y el
+    // servidor los ubicaba en el piso 1 o con escaneos de hace un minuto.
+    private var lastScanTimestampUs: Long = 0L
+    private var lastNewScanAtMs: Long = 0L
+    private var lastReadingsCount: Int = -1
+    private val healthHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val healthCheck = object : Runnable {
+        override fun run() {
+            refreshScanWarning()
+            healthHandler.postDelayed(this, HEALTH_CHECK_INTERVAL_MS)
+        }
+    }
 
     // UI Elements - Calibrador
     private lateinit var btnToggleCalibrator: Button
@@ -122,6 +141,8 @@ class MainActivity : AppCompatActivity() {
         tvDistance = findViewById(R.id.tvDistance)
         progressBarNav = findViewById(R.id.progressBarNav)
         tvAttendanceStatus = findViewById(R.id.tvAttendanceStatus)
+        tvAttendanceDetail = findViewById(R.id.tvAttendanceDetail)
+        tvScanWarning = findViewById(R.id.tvScanWarning)
 
         btnToggleCalibrator = findViewById(R.id.btnToggleCalibrator)
         layoutCalibrator = findViewById(R.id.layoutCalibrator)
@@ -206,13 +227,85 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateUserUI() {
         tvStudentInfo.text = "Alumno: $currentStudentId"
-        tvTargetRoomInfo.text = "Destino: Aula $currentTargetRoomId"
+        // La asistencia se marca en el aula asignada; el destino solo guía la ruta.
+        tvTargetRoomInfo.text = when {
+            attendanceRoomId.isEmpty() -> "Navegar a: Aula $currentTargetRoomId"
+            attendanceRoomId == currentTargetRoomId -> "Tu aula: $attendanceRoomId"
+            else -> "Tu aula: $attendanceRoomId · Navegar a: $currentTargetRoomId"
+        }
+    }
+
+    /** Estado de asistencia en palabras del alumno, con un color por estado. */
+    private fun showAttendance(status: String, roomId: String) {
+        val aula = roomId.ifEmpty { "tu aula" }
+        val (title, detail, color) = when (status) {
+            "ABSENT" -> Triple("⚪ Ausente", "Aún no te detectamos en $aula", "#94a3b8")
+            "APPROACHING" -> Triple("🟡 En camino a $aula", "Entra al aula para registrar tu asistencia", "#fbbf24")
+            "AT_DOOR" -> Triple("🟠 En la puerta de $aula", "Quédate dentro unos segundos para confirmar", "#fb923c")
+            "PRESENT_CONFIRMED" -> Triple("🟢 Presente en $aula", "Tu asistencia está registrada", "#22c55e")
+            "LEFT_ROOM" -> Triple("🟣 Saliste de $aula", "Tu asistencia sigue registrada. Vuelve para aparecer como presente", "#a855f7")
+            else -> Triple(status, "", "#94a3b8")
+        }
+        tvAttendanceStatus.text = title
+        tvAttendanceStatus.setTextColor(android.graphics.Color.parseColor(color))
+        tvAttendanceDetail.text = detail
+    }
+
+    /** Anota si llegó un escaneo nuevo y cuántas redes trae, y actualiza el aviso. */
+    private fun trackScanHealth(readings: List<WifiReading>, scanTimestampUs: Long) {
+        if (scanTimestampUs != lastScanTimestampUs || lastNewScanAtMs == 0L) {
+            lastScanTimestampUs = scanTimestampUs
+            lastNewScanAtMs = System.currentTimeMillis()
+        }
+        lastReadingsCount = readings.size
+        refreshScanWarning()
+    }
+
+    /**
+     * Motivo por el que el móvil no puede medir bien, o null si todo está en orden. Va del
+     * problema más básico al más sutil: sin permiso no hay escaneo; sin ubicación llega vacío;
+     * con la limitación de búsqueda Android repite el mismo escaneo durante medio minuto o más.
+     */
+    private fun scanProblem(): String? {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED) {
+            return "📍 Da permiso de ubicación a la app: sin él Android no deja ver las redes Wi-Fi."
+        }
+        val location = getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
+        val locationOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            location.isLocationEnabled
+        } else {
+            location.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER) ||
+                location.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER)
+        }
+        if (!locationOn) {
+            return "📍 Activa la ubicación (GPS) del móvil: sin ella los escaneos Wi-Fi llegan vacíos."
+        }
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+        if (!wifi.isWifiEnabled) {
+            return "📶 Activa el Wi-Fi del móvil."
+        }
+        if (lastReadingsCount == 0) {
+            return "📶 No se detectan redes Wi-Fi. Revisa la ubicación y el permiso de ubicación de la app."
+        }
+        if (lastNewScanAtMs > 0 && System.currentTimeMillis() - lastNewScanAtMs > STALE_SCAN_MS) {
+            return "⏱️ Tu móvil está limitando el escaneo Wi-Fi y la asistencia tardará en marcarse. " +
+                "Desactiva «Limitación de búsqueda de Wi-Fi» en Opciones de desarrollador."
+        }
+        return null
+    }
+
+    private fun refreshScanWarning() {
+        val problem = scanProblem()
+        tvScanWarning.text = problem ?: ""
+        tvScanWarning.visibility = if (problem == null) View.GONE else View.VISIBLE
     }
 
     private fun initServices() {
         wifiScanner = WifiScannerService(this) { readings, scanTimestampUs ->
             latestWifiReadings = readings
             latestScanTimestampUs = scanTimestampUs
+            trackScanHealth(readings, scanTimestampUs)
             val readingsMap = readings.associate { it.bssid to it.rssi.toDouble() }
 
             // Potencia del AP del aula destino. Sin este dato el servidor deriva el RSSI de la
@@ -379,10 +472,13 @@ class MainActivity : AppCompatActivity() {
                 tvActiveClue.text = feedback.activeClue
                 tvDistance.text = String.format(java.util.Locale.US, "%.2f m restantes", feedback.distanceMeters)
                 progressBarNav.progress = feedback.progressPercentage.toInt()
-                tvAttendanceStatus.text = "Estado: ${feedback.attendanceStatus}"
-
-                if (feedback.hasArrived) {
-                    tvAttendanceStatus.setTextColor(ContextCompat.getColor(this, android.R.color.holo_green_dark))
+                // Antes se mostraba el código del servidor ("PRESENT_CONFIRMED") y el texto se
+                // ponía verde al llegar sin volver nunca atrás: quien salía del aula seguía
+                // viéndose presente. Ahora cada estado tiene sus palabras y su color.
+                showAttendance(feedback.attendanceStatus, feedback.attendanceRoomId)
+                if (feedback.attendanceRoomId.isNotEmpty() && feedback.attendanceRoomId != attendanceRoomId) {
+                    attendanceRoomId = feedback.attendanceRoomId
+                    updateUserUI()
                 }
             },
             onStatusChanged = { isConnected, errorMsg ->
@@ -414,7 +510,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val etRoom = EditText(this).apply {
-            hint = "Aula Asignada (ej. S101, S202, S302)"
+            // Solo para la ruta: la asistencia se marca en el aula asignada en el servidor.
+            hint = "Aula a la que navegar (ej. S302)"
             setText(currentTargetRoomId)
             setSingleLine()
             layoutParams = LinearLayout.LayoutParams(
@@ -546,6 +643,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        healthHandler.post(healthCheck)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        healthHandler.removeCallbacks(healthCheck)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         wifiScanner.stopScanning()
@@ -666,6 +773,15 @@ class MainActivity : AppCompatActivity() {
         private const val DEFAULT_STUDENT_ID = "EST_08"
         private const val DEFAULT_ROOM_ID = "S302"
         private const val SAMPLES_PER_POINT = 15
+
+        /** Cada cuánto se revisa si el móvil puede medir (ubicación, permiso, Wi-Fi). */
+        private const val HEALTH_CHECK_INTERVAL_MS = 3_000L
+
+        /**
+         * Sin un escaneo nuevo en este tiempo, Android lo está limitando. Sin la limitación llega
+         * uno cada 2-4 s; con ella, uno cada 30-110 s (Redmi de la prueba del 06/11).
+         */
+        private const val STALE_SCAN_MS = 20_000L
 
         /** Mismo alfabeto que valida el backend antes de aceptar el handshake del WebSocket. */
         private val IDENTIFIER_REGEX = Regex("^[A-Za-z0-9_-]{1,32}$")
