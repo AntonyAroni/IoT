@@ -165,6 +165,74 @@ def get_calibration_grid(
     ]
     return points
 
+class GroundTruthModel(BaseModel):
+    student_id: str = Field(..., description="Alumno cuyo móvil está en el punto")
+    rp_id: Optional[str] = Field(None, description="Punto de la cuadrícula o del radio-mapa")
+    floor_number: Optional[int] = Field(None, ge=1, le=4)
+    x: Optional[float] = None
+    y: Optional[float] = None
+
+
+def _resolve_point(rp_id: str, repo: IRadioMapRepository) -> Optional[Dict[str, Any]]:
+    """Posición de un punto: la calibrada si existe, si no la de la cuadrícula del edificio."""
+    from ..config import config
+    entry = repo.get_by_id(rp_id)
+    if entry is not None:
+        rp = entry.reference_point
+        return {"rp_id": rp_id, "floor": rp.floor_number, "x": rp.position.x, "y": rp.position.y}
+    for floor in range(1, 5):
+        for grid_id, pos, _ in build_grid(floor, config.server.building_model):
+            if grid_id == rp_id:
+                return {"rp_id": rp_id, "floor": floor, "x": pos.x, "y": pos.y}
+    return None
+
+
+@router.post("/truth", dependencies=[Depends(require_admin)])
+def set_ground_truth(
+    payload: GroundTruthModel,
+    repo: IRadioMapRepository = Depends(get_radio_map_repo)
+) -> Dict[str, Any]:
+    """
+    Fija dónde está de verdad el móvil de un alumno, para grabar sus escaneos (prueba de precisión).
+
+    Sirve para los móviles que no tienen la casilla "Estoy en este punto" de la app. Vale hasta
+    que se borre con DELETE o se fije otra.
+    """
+    from ..main import app_state
+    if payload.rp_id and payload.x is None:
+        truth = _resolve_point(payload.rp_id, repo)
+        if truth is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                                detail=f"El punto '{payload.rp_id}' no está en la cuadrícula ni en el radio-mapa.")
+    elif None not in (payload.floor_number, payload.x, payload.y):
+        truth = {"floor": payload.floor_number, "x": payload.x, "y": payload.y}
+        if payload.rp_id:
+            truth["rp_id"] = payload.rp_id
+    else:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="Indica rp_id, o floor_number, x e y.")
+    app_state.scan_recorder.set_truth(payload.student_id, truth)
+    return {"status": "success", "student_id": payload.student_id, "truth": truth}
+
+
+@router.delete("/truth/{student_id}", dependencies=[Depends(require_admin)])
+def clear_ground_truth(student_id: str) -> Dict[str, Any]:
+    from ..main import app_state
+    if not app_state.scan_recorder.clear_truth(student_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail=f"'{student_id}' no tenía posición real fijada.")
+    return {"status": "success", "student_id": student_id}
+
+
+@router.get("/truth")
+def get_ground_truth() -> Dict[str, Any]:
+    """Posiciones reales fijadas y escaneos grabados en esta sesión del servidor."""
+    from ..main import app_state
+    recorder = app_state.scan_recorder
+    return {"active": recorder.active_truths(), "recorded_scans": recorder.recorded,
+            "file": recorder.storage_path}
+
+
 @router.get("/radio-map")
 def get_radio_map(repo: IRadioMapRepository = Depends(get_radio_map_repo)) -> List[Dict[str, Any]]:
     """Descarga el radio-mapa completo actual."""

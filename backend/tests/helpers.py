@@ -12,6 +12,7 @@ mientras dura cada prueba, y los restaura al terminar.
 """
 from backend.repositories.attendance_repo import InMemoryAttendanceRepository
 from backend.repositories.radio_map_repo import InMemoryRadioMapRepository
+from backend.services.scan_recorder import GroundTruthScanRecorder
 
 
 class IsolatedAppStateMixin:
@@ -46,6 +47,12 @@ class IsolatedAppStateMixin:
             original_radio_map_repo,
             original_attendance_repo
         )
+
+        # Grabador de escaneos sin fichero: las pruebas que lo necesitan le dan uno temporal.
+        original_recorder = app_state.scan_recorder
+        self.scan_recorder = GroundTruthScanRecorder(None)
+        app_state.scan_recorder = self.scan_recorder
+        self.addCleanup(setattr, app_state, "scan_recorder", original_recorder)
 
     def _bind_repositories(self, radio_map_repo, attendance_repo) -> None:
         """Reconecta los repositorios en el estado global y en los servicios que los referencian."""

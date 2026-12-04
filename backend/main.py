@@ -22,6 +22,7 @@ from .services.wknn_locator import WKNNPositioningService
 from .services.navigation_engine import NavigationEngine
 from .services.attendance_tracker import AttendanceTrackerService
 from .services.connection_manager import ConnectionManager
+from .services.scan_recorder import GroundTruthScanRecorder
 from .api import (
     building_router,
     calibration_router,
@@ -64,6 +65,9 @@ class ApplicationState:
         self.mobile_trajectory_filters: dict = {}
         # Desfase de potencia aprendido de cada móvil (ver WKNNConfig.device_offset_correction)
         self.mobile_device_offsets: dict = {}
+
+        # 5. Escaneos con posición real, para medir la precisión en campo
+        self.scan_recorder = GroundTruthScanRecorder(config.server.scan_log_file)
 
     def sync_room_position(self, room_id: str, center: Point2D = None, entrance: Point2D = None) -> bool:
         """Actualiza las coordenadas de un salón en el grafo topológico y en la jerarquía de pisos."""

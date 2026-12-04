@@ -78,3 +78,6 @@ WhatsApp Image *.jpeg
 *.bak
 *.dwl
 *.dwl2
+
+# Escaneos de campo con posición real: contienen BSSID reales (ver data/field_captures/README.md)
+data/field_captures/*.jsonl

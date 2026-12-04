@@ -345,6 +345,18 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
             await websocket.send_text(json.dumps(mobile_feedback))
             last_mobile_feedback = mobile_feedback
 
+            # 5.1 Escaneo con posición real: se guarda crudo (antes del Kalman) para reproducirlo
+            # después con cada método de posicionamiento (calibration_tools/evaluate_field_scans.py).
+            truth = app_state.scan_recorder.truth_for(student_id, payload.get("truth"))
+            if truth is not None:
+                app_state.scan_recorder.record(student_id, truth, raw_readings, {
+                    "floor": detected_floor,
+                    "x": est_pos.x,
+                    "y": est_pos.y,
+                    "attendance_room_id": attendance_room_id,
+                    "status": record.status.value,
+                })
+
             # 6. Notificación reactiva a la Laptop del Salón si hubo cambio de estado o proximidad
             dist_to_room = round(est_pos.distance_to(attendance_center), 2) if detected_floor == attendance_floor else 99.0
             laptop_event = {

@@ -268,6 +268,11 @@ class ServerConfig:
         default_factory=lambda: _resolve_data_path("IPS_DEVICE_REGISTRY_PATH", "data/devices.json")
     )
     allowed_origins: List[str] = field(default_factory=_resolve_origins)
+    # Escaneos con posición real, para medir la precisión en campo (ver services/scan_recorder.py)
+    scan_log_file: str = field(
+        default_factory=lambda: _resolve_data_path(
+            "IPS_SCAN_LOG_PATH", "data/field_captures/escaneos_con_posicion_real.jsonl")
+    )
     attendance_log_file: str = field(
         default_factory=lambda: _resolve_data_path("IPS_ATTENDANCE_LOG_PATH", "data/attendance_log.json")
     )
