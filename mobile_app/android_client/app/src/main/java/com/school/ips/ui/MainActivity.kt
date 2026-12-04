@@ -57,6 +57,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etCoordY: EditText
     private lateinit var spinnerFloor: Spinner
     private lateinit var cbRecalibrate: CheckBox
+    private lateinit var spinnerGridPoint: Spinner
+    private lateinit var cbGroundTruth: CheckBox
+
+    // Puntos de la cuadrícula del piso elegido, en el orden del desplegable (sin la opción libre).
+    private var gridPoints: List<CalibratorManager.GridPoint> = emptyList()
 
     // Configuración y Persistencia
     private val prefs by lazy { getSharedPreferences("ips_config", Context.MODE_PRIVATE) }
@@ -130,6 +135,16 @@ class MainActivity : AppCompatActivity() {
         etCoordY = findViewById(R.id.etCoordY)
         spinnerFloor = findViewById(R.id.spinnerFloor)
         cbRecalibrate = findViewById(R.id.cbRecalibrate)
+        spinnerGridPoint = findViewById(R.id.spinnerGridPoint)
+        cbGroundTruth = findViewById(R.id.cbGroundTruth)
+        cbGroundTruth.setOnCheckedChangeListener { _, checked ->
+            if (checked && currentTruth() == null) {
+                cbGroundTruth.isChecked = false
+                Toast.makeText(this, "Elige primero el punto donde estás (ID, X e Y).", Toast.LENGTH_LONG).show()
+            } else if (checked) {
+                Toast.makeText(this, "Grabando tus escaneos en ${etRpId.text}. Quédate en el punto.", Toast.LENGTH_LONG).show()
+            }
+        }
 
         updateUserUI()
 
@@ -139,6 +154,35 @@ class MainActivity : AppCompatActivity() {
             arrayOf("Piso 1", "Piso 2", "Piso 3", "Piso 4")
         )
         spinnerFloor.adapter = floorAdapter
+
+        // El piso se recuerda entre envíos y entre sesiones: en campo, un punto del 3.er piso
+        // llegó como piso 1 porque el selector volvía al primero.
+        spinnerFloor.setSelection(prefs.getInt("calib_floor_index", 0))
+        spinnerFloor.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                prefs.edit().putInt("calib_floor_index", position).apply()
+                loadGridPoints()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        // Elegir un punto de la lista rellena ID y coordenadas; la primera opción deja escribirlos.
+        spinnerGridPoint.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val point = gridPoints.getOrNull(position - 1) ?: return
+                // Cambiar de punto mientras se graba registraría el camino hasta el nuevo con su
+                // posición: la grabación se para y se reactiva al llegar.
+                if (cbGroundTruth.isChecked && point.rpId != etRpId.text.toString().trim()) {
+                    cbGroundTruth.isChecked = false
+                    Toast.makeText(this@MainActivity, "Grabación pausada: márcala de nuevo al llegar al punto.", Toast.LENGTH_LONG).show()
+                }
+                etRpId.setText(point.rpId)
+                etCoordX.setText(point.x.toString())
+                etCoordY.setText(point.y.toString())
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        setGridOptions(emptyList(), "— Punto libre (sin conexión con el servidor) —")
 
         btnConfigServer.setOnClickListener {
             showServerConfigDialog(isFirstRun = false)
@@ -155,6 +199,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 layoutCalibrator.visibility = View.VISIBLE
                 btnToggleCalibrator.text = "Volver a Navegación"
+                loadGridPoints()
             }
         }
     }
@@ -176,7 +221,8 @@ class MainActivity : AppCompatActivity() {
             val roomApRssi = strongestRssiForRoom(readings, currentTargetRoomId)
 
             // Enviar telemetría en vivo si el WebSocket está conectado
-            wsClient?.sendScanVector(readingsMap, currentTargetRoomId, roomApRssi)
+            val truth = if (cbGroundTruth.isChecked) currentTruth() else null
+            wsClient?.sendScanVector(readingsMap, currentTargetRoomId, roomApRssi, truth)
 
             if (isAutoCapturing) captureAutoSample(readings, scanTimestampUs)
         }
@@ -269,6 +315,7 @@ class MainActivity : AppCompatActivity() {
                     // Recalibrar es para un punto concreto: el siguiente vuelve a combinarse.
                     cbRecalibrate.isChecked = false
                     Toast.makeText(this@MainActivity, "✅ ${result.getOrNull()}", Toast.LENGTH_LONG).show()
+                    loadGridPoints(keepRpId = rpId)
                 } else {
                     Toast.makeText(this@MainActivity, "❌ Error al subir: ${result.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
                 }
@@ -558,6 +605,50 @@ class MainActivity : AppCompatActivity() {
      */
     private fun parseCoordinate(text: String): Float? =
         text.trim().replace(',', '.').toFloatOrNull()
+
+    /** Punto del calibrador como posición real ({rp_id, floor, x, y}), o null si falta algún dato. */
+    private fun currentTruth(): org.json.JSONObject? {
+        val rpId = etRpId.text.toString().trim()
+        val x = parseCoordinate(etCoordX.text.toString())
+        val y = parseCoordinate(etCoordY.text.toString())
+        if (rpId.isEmpty() || x == null || y == null) return null
+        return org.json.JSONObject().apply {
+            put("rp_id", rpId)
+            put("floor", spinnerFloor.selectedItemPosition + 1)
+            put("x", x.toDouble())
+            put("y", y.toDouble())
+        }
+    }
+
+    /** Pide al servidor los puntos del piso elegido y rellena el desplegable. */
+    private fun loadGridPoints(keepRpId: String? = null) {
+        val cal = calibrator ?: return
+        val floor = spinnerFloor.selectedItemPosition + 1
+        CoroutineScope(Dispatchers.Main).launch {
+            val result = cal.fetchGrid(floor)
+            val points = result.getOrNull()
+            if (points == null) {
+                setGridOptions(emptyList(), "— Punto libre (sin conexión con el servidor) —")
+                return@launch
+            }
+            val pending = points.count { !it.calibrated }
+            setGridOptions(points, "— Elige un punto ($pending de ${points.size} por calibrar) o escribe uno —")
+            val keep = points.indexOfFirst { it.rpId == keepRpId }
+            if (keep >= 0) spinnerGridPoint.setSelection(keep + 1, false)
+        }
+    }
+
+    private fun setGridOptions(points: List<CalibratorManager.GridPoint>, header: String) {
+        gridPoints = points
+        val labels = listOf(header) + points.map { p ->
+            val estado = if (p.calibrated) "✓" else "○"
+            val moviles = if (p.devices > 1) " · ${p.devices} móviles" else ""
+            "$estado ${p.rpId} — ${p.description}$moviles"
+        }
+        spinnerGridPoint.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, labels
+        )
+    }
 
     /**
      * Identificador estable del móvil para el radio-mapa, p. ej. "SM-A146M-3f9a2c".

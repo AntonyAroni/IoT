@@ -181,7 +181,8 @@ class WebSocketClientManager(
     fun sendScanVector(
         readingsMap: Map<String, Double>,
         targetRoomId: String,
-        roomApRssi: Double? = null
+        roomApRssi: Double? = null,
+        truth: JSONObject? = null
     ) {
         if (!isConnected || webSocket == null) return
 
@@ -197,6 +198,11 @@ class WebSocketClientManager(
                 put("readings", readingsObj)
                 if (roomApRssi != null) {
                     put("room_ap_rssi", roomApRssi)
+                }
+                // Posición real del móvil durante una prueba de precisión: el servidor guarda el
+                // escaneo con ella para comparar después los métodos de posicionamiento.
+                if (truth != null) {
+                    put("truth", truth)
                 }
             }
             webSocket?.send(json.toString())

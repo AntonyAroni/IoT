@@ -3,6 +3,7 @@ package com.school.ips.calibration
 import com.school.ips.scanner.WifiReading
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -24,6 +25,49 @@ class CalibratorManager(
 
     /** Resultado de intentar añadir una muestra: si entró y cuántas van acumuladas. */
     data class SampleOutcome(val accepted: Boolean, val count: Int)
+
+    /** Punto de la cuadrícula de calibración que ofrece el servidor para un piso. */
+    data class GridPoint(
+        val rpId: String,
+        val x: Float,
+        val y: Float,
+        val description: String,
+        val calibrated: Boolean,
+        val devices: Int
+    )
+
+    /**
+     * Puntos a calibrar del piso, con su estado. Elegirlos de una lista evita los errores de
+     * teclear ID y coordenadas: en campo llegaron puntos con el piso equivocado, la Y de la
+     * puerta en un punto de pasadizo e IDs que no existían.
+     */
+    suspend fun fetchGrid(floorNumber: Int): Result<List<GridPoint>> = withContext(Dispatchers.IO) {
+        try {
+            val conn = (URL("$serverBaseUrl/api/v1/calibration/grid?floor=$floorNumber")
+                .openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            if (conn.responseCode !in 200..299) {
+                return@withContext Result.failure(Exception("HTTP ${conn.responseCode}"))
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val array = JSONArray(body)
+            Result.success((0 until array.length()).map { i ->
+                val p = array.getJSONObject(i)
+                GridPoint(
+                    rpId = p.getString("rp_id"),
+                    x = p.getDouble("x").toFloat(),
+                    y = p.getDouble("y").toFloat(),
+                    description = p.optString("description"),
+                    calibrated = p.optBoolean("calibrated"),
+                    devices = p.optInt("devices")
+                )
+            })
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 
     /**
      * Acumula una ráfaga solo si procede de un escaneo distinto al anterior.
@@ -153,8 +197,9 @@ class CalibratorManager(
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val devices = JSONObject(body).optJSONArray("devices")?.length() ?: 1
                 Result.success("Punto $rpId guardado ($devices móvil(es) en el punto).")
-            } else if (responseCode == 409) {
-                // Mismo ID con otro piso u otra posición: el servidor explica qué hay guardado.
+            } else if (responseCode == 409 || responseCode == 422) {
+                // 409: mismo ID con otro piso u otra posición; el servidor explica qué hay
+                // guardado. 422: huella sin redes Wi-Fi (ubicación o permiso desactivados).
                 // Las muestras se conservan para reenviar tras corregir o marcar "Recalibrar".
                 val body = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
                 val detail = runCatching { JSONObject(body).getString("detail") }.getOrDefault(body)

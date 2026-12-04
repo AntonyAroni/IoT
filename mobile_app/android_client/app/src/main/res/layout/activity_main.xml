@@ -212,6 +212,12 @@
                 android:textStyle="bold"
                 android:textSize="12sp" />
 
+            <Spinner
+                android:id="@+id/spinnerGridPoint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp" />
+
             <EditText
                 android:id="@+id/etRpId"
                 android:layout_width="match_parent"
@@ -291,6 +297,15 @@
                 android:textColor="#ffffff"
                 android:buttonTint="#f59e0b"
                 android:layout_marginTop="8dp" />
+
+            <CheckBox
+                android:id="@+id/cbGroundTruth"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="📍 Estoy en este punto: grabar mis escaneos para medir la precisión"
+                android:textColor="#ffffff"
+                android:buttonTint="#38bdf8"
+                android:layout_marginTop="4dp" />
 
             <Button
                 android:id="@+id/btnUploadCalibration"
