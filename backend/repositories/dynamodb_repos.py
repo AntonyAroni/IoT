@@ -6,7 +6,7 @@ lo rápido, y solo cambia dónde se persiste. En lugar de reescribir un fichero 
 DynamoDB **lo que cambió**: con un escaneo cada 1,5 s por móvil, escribir todos los registros en
 cada lectura multiplicaría el coste sin aportar nada.
 
-Tablas (las crea la plantilla de CloudFormation de `infra/`):
+Tablas (deben existir; se crean en modo bajo demanda con estas claves):
 
 | Tabla | Clave | Contenido |
 | :--- | :--- | :--- |

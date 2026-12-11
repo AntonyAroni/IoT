@@ -81,3 +81,9 @@ WhatsApp Image *.jpeg
 
 # Escaneos de campo con posición real: contienen BSSID reales (ver data/field_captures/README.md)
 data/field_captures/*.jsonl
+
+# Réplica en la nube: URL y clave de la API (las escribe cloud/deploy.py) y el outbox de la laptop
+cloud/.cloud.env
+data/cloud_outbox.sqlite3*
+# Lo genera cloud/informe.py a partir de docs/informe_nube/
+docs/informe_nube_overleaf.zip

@@ -127,13 +127,23 @@ misma Wi-Fi; la IP de la laptop (`ipconfig`) cambia de un día a otro.
 | `IPS_ALLOWED_ORIGINS` | vacío | Solo si el tablero se sirve desde otro dominio |
 | `IPS_WKNN_COMMON_APS` | apagado | Comparar solo redes en común (experimental, ver el plan) |
 | `IPS_WKNN_DEVICE_OFFSET` | apagado | Corregir el desfase de cada teléfono (experimental) |
-| `IPS_STORAGE` | `json` | `dynamodb` guarda radio-mapa, asistencia y padrón en DynamoDB (despliegue en AWS) |
-| `IPS_DYNAMO_RADIO_MAP_TABLE`, `IPS_DYNAMO_ATTENDANCE_TABLE`, `IPS_DYNAMO_STUDENTS_TABLE` | `ips-…` | Nombres de las tablas; los pone la plantilla de `infra/` |
+| `IPS_CLOUD_URL`, `IPS_CLOUD_API_KEY` | apagado | Réplica en AWS: URL y clave que deja `cloud/deploy.py` en `cloud/.cloud.env` |
+| `IPS_STATION_ID` | nombre del equipo | Cómo se identifica esta laptop ante la nube |
+| `IPS_CLOUD_OUTBOX_PATH` | `data/cloud_outbox.sqlite3` | Escaneos pendientes de enviar a la nube |
+| `IPS_STORAGE` | `json` | `dynamodb` guarda radio-mapa, asistencia y padrón del servidor en tablas de DynamoDB (opcional) |
+| `IPS_DYNAMO_RADIO_MAP_TABLE`, `IPS_DYNAMO_ATTENDANCE_TABLE`, `IPS_DYNAMO_STUDENTS_TABLE` | `ips-…` | Tablas para `IPS_STORAGE=dynamodb`; deben existir (claves en `backend/repositories/dynamodb_repos.py`) |
 
 ### En AWS
 
-`infra/cloudformation/ips-learner-lab.yaml` despliega el servidor en el Learner Lab de AWS Academy
-(EC2 + Docker, HTTPS con Caddy, DynamoDB). Pasos en [`infra/README.md`](infra/README.md).
+La laptop sigue siendo el servidor principal. Con `IPS_CLOUD_URL` definida, cada escaneo se copia a
+una **réplica serverless** (API Gateway, Lambda, SQS, DynamoDB, S3 y alarmas por correo) definida en
+CloudFormation en `cloud/template.yaml`: respaldo, backups, aviso si la laptop se cae y escalado.
+Diseño, protocolos de emergencia y resultados de las pruebas en
+[`docs/TOLERANCIA_Y_ESCALABILIDAD.md`](docs/TOLERANCIA_Y_ESCALABILIDAD.md); paso a paso en
+[`docs/GUIA_INFORME_NUBE.md`](docs/GUIA_INFORME_NUBE.md).
+
+Necesita un **AWS Academy Learner Lab**: las Lambdas usan su rol `LabRole`. El sandbox del curso
+Cloud Architecting no sirve (no tiene ese rol y no deja crear roles).
 
 ### Seguridad
 

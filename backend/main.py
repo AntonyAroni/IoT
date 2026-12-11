@@ -45,7 +45,7 @@ logger = logging.getLogger("ips.main")
 def create_repositories():
     """
     Radio-mapa y asistencia según `IPS_STORAGE`: ficheros JSON en `data/` (por defecto) o
-    tablas de DynamoDB (despliegue en AWS, ver `infra/`). boto3 solo se importa en el segundo
+    tablas de DynamoDB (ver `repositories/dynamodb_repos.py`). boto3 solo se importa en el segundo
     caso, para que el servidor local y las pruebas no lo necesiten.
     """
     server = config.server

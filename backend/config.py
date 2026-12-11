@@ -269,7 +269,7 @@ class ServerConfig:
     )
     allowed_origins: List[str] = field(default_factory=_resolve_origins)
     # Dónde se guardan radio-mapa, asistencia y padrón: "json" (ficheros en data/, por defecto)
-    # o "dynamodb" (tablas de AWS, para el despliegue de infra/; ver repositories/dynamodb_repos.py).
+    # o "dynamodb" (tablas de AWS que deben existir; ver repositories/dynamodb_repos.py).
     storage_backend: str = field(
         default_factory=lambda: os.environ.get("IPS_STORAGE", "json").strip().lower()
     )
