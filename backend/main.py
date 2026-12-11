@@ -41,6 +41,35 @@ logging.basicConfig(
 )
 logger = logging.getLogger("ips.main")
 
+def create_repositories():
+    """
+    Radio-mapa y asistencia según `IPS_STORAGE`: ficheros JSON en `data/` (por defecto) o
+    tablas de DynamoDB (despliegue en AWS, ver `infra/`). boto3 solo se importa en el segundo
+    caso, para que el servidor local y las pruebas no lo necesiten.
+    """
+    server = config.server
+    if server.storage_backend == "dynamodb":
+        import boto3
+        from .repositories.dynamodb_repos import DynamoAttendanceRepository, DynamoRadioMapRepository
+        dynamodb = boto3.resource("dynamodb")
+        logger.info(
+            f"Almacenamiento: DynamoDB ({server.dynamo_radio_map_table}, "
+            f"{server.dynamo_attendance_table}, {server.dynamo_students_table})"
+        )
+        return (
+            DynamoRadioMapRepository(dynamodb.Table(server.dynamo_radio_map_table),
+                                     seed_path=server.radio_map_file),
+            DynamoAttendanceRepository(dynamodb.Table(server.dynamo_attendance_table),
+                                       dynamodb.Table(server.dynamo_students_table)),
+        )
+    if server.storage_backend != "json":
+        raise ValueError(f"IPS_STORAGE='{server.storage_backend}' no es válido: usa 'json' o 'dynamodb'.")
+    return (
+        InMemoryRadioMapRepository(server.radio_map_file),
+        InMemoryAttendanceRepository(server.attendance_log_file),
+    )
+
+
 class ApplicationState:
     """Contenedor de estado e inyección de dependencias."""
     def __init__(self):
@@ -48,9 +77,8 @@ class ApplicationState:
         self.graph, self.floors = create_building_graph(config.server.building_model)
         logger.info(f"Modelo de edificio: {config.server.building_model}")
 
-        # 2. Repositorios de Persistencia
-        self.radio_map_repo = InMemoryRadioMapRepository(config.server.radio_map_file)
-        self.attendance_repo = InMemoryAttendanceRepository(config.server.attendance_log_file)
+        # 2. Repositorios de Persistencia (ficheros JSON o DynamoDB, según IPS_STORAGE)
+        self.radio_map_repo, self.attendance_repo = create_repositories()
         self.device_registry = DeviceRegistry(config.server.device_registry_file)
 
         # 3. Servicios del Negocio

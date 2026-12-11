@@ -268,6 +268,20 @@ class ServerConfig:
         default_factory=lambda: _resolve_data_path("IPS_DEVICE_REGISTRY_PATH", "data/devices.json")
     )
     allowed_origins: List[str] = field(default_factory=_resolve_origins)
+    # Dónde se guardan radio-mapa, asistencia y padrón: "json" (ficheros en data/, por defecto)
+    # o "dynamodb" (tablas de AWS, para el despliegue de infra/; ver repositories/dynamodb_repos.py).
+    storage_backend: str = field(
+        default_factory=lambda: os.environ.get("IPS_STORAGE", "json").strip().lower()
+    )
+    dynamo_radio_map_table: str = field(
+        default_factory=lambda: os.environ.get("IPS_DYNAMO_RADIO_MAP_TABLE", "ips-radio-map")
+    )
+    dynamo_attendance_table: str = field(
+        default_factory=lambda: os.environ.get("IPS_DYNAMO_ATTENDANCE_TABLE", "ips-attendance")
+    )
+    dynamo_students_table: str = field(
+        default_factory=lambda: os.environ.get("IPS_DYNAMO_STUDENTS_TABLE", "ips-students")
+    )
     # Escaneos con posición real, para medir la precisión en campo (ver services/scan_recorder.py)
     scan_log_file: str = field(
         default_factory=lambda: _resolve_data_path(

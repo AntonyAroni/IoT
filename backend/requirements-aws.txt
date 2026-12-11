@@ -1,0 +1,3 @@
+# Dependencias solo para el despliegue en AWS (IPS_STORAGE=dynamodb). El servidor local y las
+# pruebas no las necesitan: boto3 se importa únicamente cuando se eligen las tablas de DynamoDB.
+boto3>=1.34.0
