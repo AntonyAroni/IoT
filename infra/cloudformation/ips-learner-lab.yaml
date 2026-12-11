@@ -5,8 +5,9 @@ Description: >-
   radio-mapa, la asistencia y el padrón.
 
 # Pensada para los límites del Learner Lab:
-#  - No crea roles IAM (el lab no lo permite): la instancia usa el perfil existente LabInstanceProfile,
-#    que ya puede leer y escribir en DynamoDB.
+#  - No crea roles IAM (el sandbox solo tiene IAM de lectura): la instancia usa un perfil existente.
+#    En el sandbox de Cloud Architecting es EMR_EC2_DefaultRole, cuya política administrada
+#    (AmazonElasticMapReduceforEC2Role) da acceso completo a DynamoDB. En un Learner Lab, LabInstanceProfile.
 #  - Sin balanceador de carga, que cobra por hora: Caddy en la propia instancia da el HTTPS.
 #  - Las sesiones del lab detienen la instancia; al volver a arrancar, Docker relanza los
 #    contenedores solos y la IP elástica se mantiene, así que la dirección no cambia.
@@ -34,13 +35,15 @@ Parameters:
 
   InstanceProfileName:
     Type: String
-    Default: LabInstanceProfile
-    Description: Perfil de instancia existente del Learner Lab (no se pueden crear roles).
+    Default: EMR_EC2_DefaultRole
+    Description: >-
+      Perfil de instancia existente con acceso a DynamoDB (no se pueden crear roles).
+      Sandbox de Cloud Architecting - EMR_EC2_DefaultRole; Learner Lab - LabInstanceProfile.
 
   KeyName:
     Type: String
-    Default: vockey
-    Description: Par de claves para SSH (en el Learner Lab existe "vockey"). Vacío para no usar SSH.
+    Default: ""
+    Description: Par de claves para SSH, si existe uno (en el Learner Lab, "vockey"). Vacío = sin SSH.
   SshCidr:
     Type: String
     Default: 127.0.0.1/32

@@ -1,7 +1,7 @@
 # Despliegue en AWS (infraestructura como código)
 
-`cloudformation/ips-learner-lab.yaml` levanta el servidor en una cuenta de **AWS Academy Learner
-Lab**:
+`cloudformation/ips-learner-lab.yaml` levanta el servidor en el **Sandbox del curso AWS Academy
+Cloud Architecting** (o en un Learner Lab):
 
 | Recurso | Para qué |
 | :--- | :--- |
@@ -10,13 +10,18 @@ Lab**:
 | 3 tablas DynamoDB | Radio-mapa, asistencia y padrón (`IPS_STORAGE=dynamodb`) |
 | Grupo de seguridad | 443 y 80 abiertos; SSH cerrado salvo que pongas tu IP |
 
-No crea roles IAM (el lab no lo permite): usa el perfil existente `LabInstanceProfile`.
+No crea roles IAM (el sandbox solo tiene IAM de lectura): usa el perfil existente
+`EMR_EC2_DefaultRole`, que tiene acceso completo a DynamoDB. En un Learner Lab, cambia el parámetro
+`InstanceProfileName` a `LabInstanceProfile`.
+
+Límites del sandbox: 20 USD de presupuesto, sesiones de 3 h, instancias `t2`/`t3` hasta medium
+(máximo 9: **lanzar más suspende la cuenta**), discos `gp2` de hasta 35 GB y sin registro de dominios.
 
 ## Desplegar
 
 1. Sube a GitHub la rama que quieras desplegar: la instancia la clona al arrancar
    (`RepoBranch`, por defecto `integracion/main-epcc`).
-2. En el Learner Lab: **Start Lab**, espera al círculo verde y abre la consola de AWS.
+2. En el sandbox: **Start Lab**, espera al círculo verde y abre la consola de AWS.
 3. **CloudFormation → Crear pila → Cargar un archivo de plantilla** → `ips-learner-lab.yaml`.
 4. Parámetros: un `AdminToken` de al menos 16 caracteres; el resto puede quedar por defecto.
 5. Crear la pila y esperar a `CREATE_COMPLETE` (~3 min). La instancia tarda ~5 min más en
