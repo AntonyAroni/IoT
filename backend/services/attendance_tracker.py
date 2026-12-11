@@ -66,15 +66,22 @@ class AttendanceTrackerService:
         target_room_floor: int,
         target_room_center: Point2D,
         strongest_rssi_to_room_ap: Optional[float] = None,
-        target_room_bounds: Optional[Tuple[float, float, float, float]] = None
+        target_room_bounds: Optional[Tuple[float, float, float, float]] = None,
+        now: Optional[float] = None
     ) -> Tuple[AttendanceRecord, bool, Optional[str]]:
         """
         Evalúa la proximidad del estudiante respecto a su salón de clase asignado.
 
+        `now` es el instante de la lectura. Por defecto es el reloj del servidor, que es lo
+        correcto en la laptop porque procesa cada escaneo al recibirlo. La réplica en la nube
+        (`cloud/cloud_lambdas/processor.py`) pasa la hora en que la laptop recibió el escaneo: un
+        escaneo puede llegarle minutos tarde (cola o outbox tras un corte de internet), y medir
+        con la hora de proceso comprimiría las rachas y los tiempos de gracia.
+
         Retorna:
             (record: AttendanceRecord, status_changed: bool, message: Optional[str])
         """
-        now = time.time()
+        now = time.time() if now is None else now
         record = self.attendance_repo.get_record(student_id, target_room_id)
         if not record:
             student = self.attendance_repo.get_student(student_id)

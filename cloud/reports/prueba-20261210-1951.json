@@ -1,0 +1,56 @@
+{
+  "preflight": {
+    "api": "https://<api-id>.execute-api.us-east-1.amazonaws.com",
+    "region": "us-east-1",
+    "account_lambda_concurrency_limit": 1000,
+    "health_status": 200,
+    "radio_map_points": 13,
+    "passed": true
+  },
+  "scale": {
+    "levels": [
+      {
+        "run_id": "carga-1210195129",
+        "students": 10,
+        "scans_sent": 80,
+        "accepted_202": 80,
+        "http_statuses": {
+          "202": 80
+        },
+        "requests_retried": 0,
+        "send_seconds": 6.9,
+        "ingest_rate_per_s": 11.5,
+        "api_latency_ms_p50": 482.8,
+        "api_latency_ms_p95": 2205.7,
+        "processed_unique": 80,
+        "lost": 0,
+        "processing_seconds": 3.4,
+        "processing_rate_per_s": 23.8,
+        "e2e_latency_ms_p50": 178.8,
+        "e2e_latency_ms_p95": 2608.5,
+        "e2e_latency_ms_max": 2832.0,
+        "lambda_instances_used": 5,
+        "cold_starts": 5,
+        "scans_after_retry": 0,
+        "max_receive_count": 1,
+        "outcomes": {
+          "APPROACHING": 20,
+          "AT_DOOR": 20,
+          "PRESENT_CONFIRMED": 40
+        },
+        "final_attendance": {
+          "PRESENT_CONFIRMED": 10
+        },
+        "all_present": true,
+        "window": [
+          "2026-12-11T00:51:29.827148+00:00",
+          "2026-12-11T00:51:39.858015+00:00"
+        ],
+        "cw_processor_max_concurrency": 4.0,
+        "cw_throttles": 0.0,
+        "passed": true
+      }
+    ],
+    "passed": true
+  }
+}

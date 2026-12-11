@@ -292,12 +292,60 @@ class ServerConfig:
     )
 
 
+def _default_station_id() -> str:
+    """Nombre del equipo, reducido al alfabeto que acepta la nube."""
+    import re
+    import socket
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "-", socket.gethostname())[:48].strip("-")
+    return cleaned or "laptop"
+
+
+@dataclass(frozen=True)
+class CloudConfig:
+    """
+    Réplica en la nube (ver `cloud/` y `docs/TOLERANCIA_Y_ESCALABILIDAD.md`).
+
+    Apagada mientras no se defina `IPS_CLOUD_URL`: la laptop funciona igual que siempre. Con ella,
+    cada escaneo que procesa la laptop se reenvía a la nube, que calcula la asistencia en paralelo;
+    la laptop manda un latido para que una alarma avise si se cae, y respalda el radio-mapa y la
+    asistencia en S3 con versiones.
+
+    Los escaneos pasan por un outbox en disco (SQLite): si se corta internet se acumulan y se
+    reenvían al volver, sin perder ninguno.
+    """
+    url: Optional[str] = field(
+        default_factory=lambda: (os.environ.get("IPS_CLOUD_URL") or "").rstrip("/") or None
+    )
+    api_key: str = field(default_factory=lambda: os.environ.get("IPS_CLOUD_API_KEY", ""))
+    station_id: str = field(
+        default_factory=lambda: os.environ.get("IPS_STATION_ID") or _default_station_id()
+    )
+    outbox_file: str = field(
+        default_factory=lambda: _resolve_data_path("IPS_CLOUD_OUTBOX_PATH", "data/cloud_outbox.sqlite3")
+    )
+    heartbeat_seconds: float = 30.0
+    # Cada cuánto se comprueba si el radio-mapa cambió (se sube solo si cambió).
+    radio_map_check_seconds: float = 30.0
+    # Cada cuánto se respalda la asistencia de la laptop (solo si cambió).
+    attendance_backup_seconds: float = 300.0
+    batch_size: int = 10                 # Máximo por petición en POST /v1/scans
+    max_backoff_seconds: float = 60.0    # Espera máxima entre reintentos sin conexión
+    request_timeout_seconds: float = 5.0
+    # Tope del outbox: ~3 h de clase con 30 alumnos. Pasado el tope se descartan los más viejos.
+    max_outbox_rows: int = 200_000
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.url)
+
+
 @dataclass
 class SystemConfig:
     wknn: WKNNConfig = field(default_factory=WKNNConfig)
     attendance: AttendanceConfig = field(default_factory=AttendanceConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
     security: SecurityConfig = field(default_factory=SecurityConfig)
+    cloud: CloudConfig = field(default_factory=CloudConfig)
 
 
 # Instancia global por defecto

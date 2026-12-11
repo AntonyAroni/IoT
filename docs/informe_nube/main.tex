@@ -1,0 +1,577 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------------------------------------------------------------- paquetes
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-noshorthands,es-tabla]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{aws}{HTML}{232F3E}
+\definecolor{awsorange}{HTML}{FF9900}
+\definecolor{ok}{HTML}{1B7F3B}
+\definecolor{edge}{HTML}{555555}
+\definecolor{nube}{HTML}{EEF4FB}
+\definecolor{borde}{HTML}{F6F6F6}
+
+\newcommand{\pasa}{\textcolor{ok}{\textbf{PASA}}}
+\newcommand{\falla}{\textcolor{red!75!black}{\textbf{FALLA}}}
+\newcommand{\omitida}{\textcolor{gray}{\textbf{OMITIDA}}}
+\newcommand{\flecha}{\ensuremath{\,\rightarrow\,}}
+\newcommand{\nfallo}[1]{\textcolor{red!75!black}{\textbf{#1}}}
+\newcommand{\figura}[3]{%
+  \begin{figure}[H]\centering
+  \includegraphics[width=#2\linewidth]{figuras/#1}
+  \caption{#3}\label{fig:#1}\end{figure}}
+% Capturas de la consola de AWS: solo aparecen si el archivo existe en figuras/ (sin recuadro).
+\newcommand{\consola}[3]{\IfFileExists{figuras/#1}{\figura{#1}{#2}{#3}}{}}
+\newif\ifconsola
+\IfFileExists{figuras/c01_lambda_monitor.png}{\consolatrue}{\consolafalse}
+% Capturas de correo: si la imagen no está en figuras/, se muestra un recuadro en su lugar.
+\newcommand{\captura}[3]{%
+  \begin{figure}[H]\centering
+  \IfFileExists{figuras/#1}{\includegraphics[width=#2\linewidth]{figuras/#1}}%
+    {\fbox{\parbox[c][2.5cm][c]{0.8\linewidth}{\centering
+      \textbf{Falta la captura:}\\[2pt]\texttt{\detokenize{figuras/#1}}}}}
+  \caption{#3}\label{fig:#1}\end{figure}}
+
+% Cifras de las pruebas: las escribe  python cloud/informe.py  a partir de cloud/reports/.
+\input{resultados}
+
+\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,frame=single,
+  backgroundcolor=\color{borde},breaklines=true,showstringspaces=false,
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1 {ñ}{{\~n}}1}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\captionsetup{font=small,labelfont=bf}
+
+\title{\textbf{Escalabilidad y tolerancia a fallos}\\[4pt]
+\large Réplica serverless en AWS del sistema IPS de asistencia por Wi-Fi (EPCC)}
+\author{Equipo IPS EPCC\\Universidad Nacional de San Agustín de Arequipa}
+\date{\fechaPruebas}
+
+\begin{document}
+\maketitle
+
+% =================================================================
+\section{Resumen}
+
+El sistema de asistencia se amplió con una réplica en AWS construida solo con servicios
+serverless y definida por completo en CloudFormation (infraestructura como código). La laptop del
+aula sigue atendiendo a los celulares en la red local; en paralelo, envía cada escaneo a la nube,
+que calcula la asistencia con el mismo motor, guarda respaldos y avisa por correo si algo falla.
+
+Todas las pruebas se ejecutaron en una cuenta de AWS Academy Learner Lab (región
+\texttt{\regionPruebas}) provocando cada fallo a propósito.
+
+\begin{table}[H]\centering
+\caption{Resultado de las pruebas reales en AWS}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{4.2cm}X c}
+\toprule
+\textbf{Prueba} & \textbf{Qué se demostró} & \textbf{Resultado}\\
+\midrule
+Carga de \escAlumnosA{} y \escAlumnosB{} alumnos & \resumenEscala & \resEscala\\
+Corte de internet & \resumenOutbox & \resOutbox\\
+Caos (\caosTasa\,\% de fallos) & \resumenCaos & \resCaos\\
+Mensaje envenenado & \resumenVeneno & \resVeneno\\
+Laptop caída & \resumenLatido & \resLatido\\
+Borrado del radio-mapa & \resumenBackup & \resBackup\\
+Réplica en otra región & \resumenReplica & \resReplica\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =================================================================
+\section{Arquitectura y servicios}
+
+\begin{figure}[H]\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+  font=\sffamily\small,
+  box/.style={draw=edge,rounded corners=3pt,fill=white,minimum height=1.1cm,
+              minimum width=2.3cm,align=center,line width=0.6pt},
+  aws/.style={box,draw=awsorange,line width=1pt},
+  arr/.style={-{Stealth[length=2.2mm]},draw=edge,line width=0.7pt},
+  lbl/.style={font=\sffamily\scriptsize,text=edge,align=center}]
+
+  % borde: aula
+  \node[box] (cel) {Celular\\\scriptsize app Android};
+  \node[box,right=1.2cm of cel] (lap) {Laptop del aula\\\scriptsize FastAPI + outbox};
+
+  % nube
+  \node[aws,right=1.6cm of lap] (api) {API Gateway\\\scriptsize HTTP API};
+  \node[aws,right=0.9cm of api] (ing) {Lambda\\\scriptsize ingesta};
+  \node[aws,right=0.9cm of ing] (sqs) {SQS FIFO\\\scriptsize por alumno};
+  \node[aws,right=0.9cm of sqs] (proc) {Lambda\\\scriptsize procesador};
+  \node[aws,right=0.9cm of proc] (ddb) {DynamoDB\\\scriptsize asistencia + PITR};
+
+  \node[aws,below=1.3cm of sqs] (dlq) {SQS DLQ\\\scriptsize mensajes fallidos};
+  \node[aws,below=1.3cm of api] (s3) {S3 versionado\\\scriptsize respaldos};
+  \node[aws,below=1.3cm of proc] (ops) {Lambda ops\\\scriptsize EventBridge 1 min};
+  \node[aws,below=1.3cm of ddb] (cw) {CloudWatch\\\scriptsize alarmas};
+  \node[aws,below=1.3cm of cw] (sns) {SNS};
+  \node[box,right=1.4cm of sns] (mail) {Correo del\\responsable};
+
+  \begin{scope}[on background layer]
+    \node[draw=awsorange,dashed,rounded corners=6pt,fill=nube,inner sep=10pt,
+          fit=(api)(ddb)(dlq)(s3)(ops)(cw)(sns),label={[font=\sffamily\small\bfseries,text=aws]above:AWS (CloudFormation)}] {};
+    \node[draw=edge,dashed,rounded corners=6pt,inner sep=10pt,
+          fit=(cel)(lap),label={[font=\sffamily\small\bfseries]above:Aula (red local)}] {};
+  \end{scope}
+
+  \draw[arr] (cel) -- node[lbl,above]{WebSocket} (lap);
+  \draw[arr] (lap) -- node[lbl,above]{HTTPS} (api);
+  \draw[arr] (api) -- (ing);
+  \draw[arr] (ing) -- (sqs);
+  \draw[arr] (sqs) -- (proc);
+  \draw[arr] (proc) -- (ddb);
+  \draw[arr] (sqs) -- node[lbl,right]{5 fallos} (dlq);
+  \draw[arr] (lap.south) |- node[lbl,below,pos=0.75]{respaldos} (s3.west);
+  \draw[arr] (ops) -- node[lbl,above]{latidos} (cw);
+  \draw[arr] (dlq) -- ++(0,-1.0) -| (cw.south west);
+  \draw[arr] (cw) -- (sns);
+  \draw[arr] (sns) -- (mail);
+\end{tikzpicture}}
+\caption{Arquitectura: la laptop sigue siendo el servidor del aula y la nube replica, respalda y vigila.
+El procesador lee el radio-mapa respaldado en S3, así que una recalibración en la laptop llega sola a la nube.}
+\end{figure}
+
+\begin{table}[H]\centering
+\caption{Servicios de AWS utilizados}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{3.6cm}X}
+\toprule
+\textbf{Servicio} & \textbf{Para qué se usa}\\
+\midrule
+CloudFormation & Define y despliega toda la infraestructura (2 plantillas YAML).\\
+API Gateway (HTTP) & Punto de entrada HTTPS; limita a 500 peticiones/s para proteger el sistema.\\
+Lambda (4 funciones) & Ingesta, procesador (WKNN + asistencia), API de operación y tareas programadas.\\
+SQS FIFO + DLQ & Cola que absorbe picos; orden por alumno; los mensajes que fallan 5 veces van a la DLQ.\\
+DynamoDB & Estado de asistencia (con recuperación a un punto en el tiempo, PITR), auditoría de escaneos y latidos.\\
+S3 (versionado) & Respaldos del radio-mapa y de la asistencia, con historial de versiones y snapshot diario.\\
+EventBridge & Ejecuta el vigilante de latidos cada minuto y el snapshot diario.\\
+CloudWatch & Métricas, tablero de operación, logs y 4 alarmas.\\
+SNS & Envía las alarmas por correo electrónico.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =================================================================
+\section{Funcionamiento}
+
+\begin{enumerate}
+  \item El celular envía cada escaneo Wi-Fi a la laptop por WebSocket, como antes.
+  \item La laptop calcula la posición y la asistencia y responde al celular.
+  \item La laptop guarda el escaneo en un \emph{outbox} en disco (SQLite) y lo envía a la API en
+        lotes de hasta 10. Si no hay internet, lo reintenta con espera creciente (1 a 60 s).
+  \item La Lambda de ingesta valida el escaneo y lo encola en SQS FIFO, con el alumno como grupo:
+        los escaneos de un alumno se procesan en orden y los de alumnos distintos en paralelo.
+  \item La Lambda procesadora ejecuta el mismo motor de la laptop (piso, WKNN y máquina de
+        asistencia) y guarda el estado en DynamoDB con escrituras condicionales, de modo que un
+        reintento nunca cuenta dos veces.
+  \item Cada 30 s la laptop envía un latido. Cada minuto, la Lambda de operaciones revisa los latidos
+        y publica cuántas laptops están caídas. Si alguna lleva más de 90 s sin latido, la alarma
+        avisa por correo.
+\end{enumerate}
+
+% =================================================================
+\section{Escalabilidad}
+
+\subsection{Cómo escala}
+
+\begin{figure}[H]\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+  font=\sffamily\small,
+  box/.style={draw=edge,rounded corners=3pt,fill=white,minimum height=1.1cm,
+              minimum width=2.3cm,align=center,line width=0.6pt},
+  aws/.style={box,draw=awsorange,line width=1pt},
+  mini/.style={draw=edge,rounded corners=2pt,fill=white,minimum height=0.6cm,
+               minimum width=2.1cm,align=center,font=\sffamily\scriptsize},
+  inst/.style={mini,draw=awsorange,line width=0.8pt},
+  grp/.style={mini,draw=awsorange,fill=awsorange!15},
+  grupo/.style={draw=awsorange,dashed,rounded corners=4pt,inner sep=6pt},
+  arr/.style={-{Stealth[length=2.2mm]},draw=edge,line width=0.7pt},
+  lbl/.style={font=\sffamily\scriptsize,text=edge,align=center}]
+
+  % celulares del salón
+  \node[mini] (c1) at (0,1.4) {Celular 1};
+  \node[mini] (c2) at (0,0.6) {Celular 2};
+  \node at (0,-0.1) {$\vdots$};
+  \node[mini] (cn) at (0,-0.9) {Celular N};
+  \node[box] (lap) at (3.4,0.25) {Laptop\\\scriptsize del aula};
+  \node[aws] (api) at (6.8,0.25) {API Gateway\\\scriptsize hasta 500 pet./s};
+
+  % ingesta: AWS crea instancias según las peticiones
+  \node[inst] (i1) at (10.1,1.4) {ingesta 1};
+  \node[inst] (i2) at (10.1,0.6) {ingesta 2};
+  \node at (10.1,-0.1) {$\vdots$};
+  \node[inst] (in) at (10.1,-0.9) {ingesta N};
+  \node[grupo,fit=(i1)(in),label={[lbl]above:Lambda ingesta}] (ing) {};
+
+  % cola FIFO: un grupo por alumno
+  \node[grp] (g1) at (13.5,1.4) {alumno A: 1 2 3};
+  \node[grp] (g2) at (13.5,0.6) {alumno B: 1 2};
+  \node at (13.5,-0.1) {$\vdots$};
+  \node[grp] (gn) at (13.5,-0.9) {alumno Z: 1};
+  \node[grupo,fit=(g1)(gn),label={[lbl]above:SQS FIFO (un grupo por alumno)}] (sqs) {};
+
+  % procesadores: AWS crea instancias según la cola
+  \node[inst] (p1) at (16.9,1.4) {procesador 1};
+  \node[inst] (p2) at (16.9,0.6) {procesador 2};
+  \node at (16.9,-0.1) {$\vdots$};
+  \node[inst] (pn) at (16.9,-0.9) {procesador N};
+  \node[grupo,fit=(p1)(pn),label={[lbl]above:Lambda procesador (hasta 20)}] (proc) {};
+
+  \node[aws] (ddb) at (20.3,0.25) {DynamoDB\\\scriptsize bajo demanda};
+
+  \draw[arr] (c1.east) -- (lap.west);
+  \draw[arr] (c2.east) -- (lap.west);
+  \draw[arr] (cn.east) -- (lap.west);
+  \draw[arr] (lap) -- node[lbl,above]{lotes} node[lbl,below]{de 10} (api);
+  \draw[arr] (api) -- (ing);
+  \draw[arr] (ing) -- (sqs);
+  \draw[arr] (g1.east) -- (p1.west);
+  \draw[arr] (g2.east) -- (p2.west);
+  \draw[arr] (gn.east) -- (pn.west);
+  \draw[arr] (proc) -- (ddb);
+\end{tikzpicture}}
+\caption{Cómo escala. Con más alumnos llegan más peticiones y más mensajes a la cola, y AWS crea
+más instancias de Lambda; sin carga, bajan a cero. La cola mantiene en orden los escaneos de cada
+alumno, mientras que alumnos distintos se procesan en paralelo.}
+\end{figure}
+
+\begin{itemize}
+  \item \textbf{Sin servidores que administrar:} nadie crea instancias a mano; Lambda las crea y las
+        apaga según la carga, y solo se paga por uso.
+  \item \textbf{La cola absorbe picos:} si todo un salón llega a la vez, los escaneos esperan en SQS
+        unos milisegundos en lugar de perderse.
+  \item \textbf{Orden y paralelismo:} el grupo FIFO es el alumno, así que sus escaneos se procesan en
+        orden y los de alumnos distintos en paralelo.
+  \item \textbf{Límites de protección:} la API acepta hasta 500 peticiones/s y el procesador hasta 20
+        instancias (la cuenta del Learner Lab permite \limiteCuenta). DynamoDB es bajo demanda: no hay
+        capacidad que reservar.
+\end{itemize}
+
+\ifconsola
+\subsection{Un salón en vivo, visto desde la consola de AWS}
+Con \texttt{python cloud/demo\_salon.py salon} llegan tres oleadas de alumnos simulados:
+1 salón (40 alumnos), luego 5 salones (200) y luego 10 salones (400), con una pausa entre oleadas.
+
+\consola{c01_lambda_monitor.png}{0.95}{Lambda \flecha\ \texttt{ips-cloud-processor} \flecha\ Monitor: las
+ejecuciones simultáneas del procesador suben con cada oleada y bajan en las pausas.}
+\consola{c02_sqs_monitoreo.png}{0.95}{SQS \flecha\ cola FIFO \flecha\ Monitoring: mensajes enviados y
+recibidos por minuto; la cola se vacía al ritmo al que se llena.}
+\consola{c03_dynamodb_salon.png}{0.95}{DynamoDB \flecha\ tabla de asistencia \flecha\ Explore table items:
+los alumnos del salón con su estado de asistencia calculado en la nube.}
+\consola{c04_dashboard.png}{0.95}{CloudWatch \flecha\ Dashboards \flecha\ \texttt{ips-cloud-tablero}
+(creado por la plantilla) durante la demostración.}
+
+\fi
+
+\subsection{Resultados medidos}
+Se simularon alumnos que caminan por el pasadizo del 3.\textsuperscript{er} piso hasta el aula
+S302 usando las huellas Wi-Fi reales del radio-mapa con ruido. Cada alumno envía 8 escaneos.
+
+\begin{table}[H]\centering
+\caption{Carga de \escAlumnosA{} y de \escAlumnosB{} alumnos simultáneos}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Métrica} & \textbf{\escAlumnosA{} alumnos} & \textbf{\escAlumnosB{} alumnos}\\
+\midrule
+Escaneos enviados & \escEnviadosA & \escEnviadosB\\
+Escaneos procesados & \escProcesadosA & \escProcesadosB\\
+Escaneos perdidos & \escPerdidosA & \escPerdidosB\\
+Procesadores en paralelo (máx. CloudWatch) & \escProcMaxA & \escProcMaxB\\
+Escaneos procesados por segundo & \escTasaA & \escTasaB\\
+Latencia API $\rightarrow$ asistencia guardada, p50 & \escPcincuentaA\,ms & \escPcincuentaB\,ms\\
+Latencia API $\rightarrow$ asistencia guardada, p95 & \escPnoventaA\,ms & \escPnoventaB\,ms\\
+Respuesta de la API desde la PC de prueba, p95 & \escApiA\,ms & \escApiB\,ms\\
+Peticiones limitadas o reintentadas & \escReintentosA & \escReintentosB\\
+Alumnos en \emph{Presente} al final & \escPresentesA & \escPresentesB\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\escConclusion
+
+\figura{01_instancias_lambda.png}{0.95}{\capInstancias}
+\figura{02_escaneos_procesados.png}{0.95}{Escaneos por minuto (CloudWatch). Las líneas de encolados y procesados
+casi coinciden: la cola no se acumula. La línea verde muestra los escaneos recuperados por reintento en la prueba de caos.}
+\figura{03_latencia.png}{0.95}{Latencia desde la API hasta la asistencia guardada, p50 y p95 (CloudWatch). Durante las
+cargas es de milisegundos (tabla anterior); el pico posterior es la prueba de caos: un escaneo que falla espera
+30\,s en la cola antes de su reintento.}
+\figura{06_errores_y_limitacion.png}{0.95}{Errores de Lambda y ejecuciones limitadas durante las pruebas. Los fallos
+provocados (caos y mensaje envenenado) se devuelven a la cola como fallos parciales del lote, no como errores de Lambda.}
+
+% =================================================================
+\section{Tolerancia a fallos}
+
+\subsection{Cómo tolera fallos}
+
+\begin{figure}[H]\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+  font=\sffamily\small,
+  box/.style={draw=edge,rounded corners=3pt,fill=white,minimum height=1.1cm,
+              minimum width=2.5cm,align=center,line width=0.6pt},
+  aws/.style={box,draw=awsorange,line width=1pt},
+  arr/.style={-{Stealth[length=2.2mm]},draw=edge,line width=0.7pt},
+  lbl/.style={font=\sffamily\scriptsize,text=edge,align=center},
+  falla/.style={circle,fill=red!75!black,text=white,font=\sffamily\scriptsize\bfseries,inner sep=1.6pt}]
+
+  % fila 1: camino de los escaneos
+  \node[box] (cel) at (0,0) {Celular};
+  \node[box] (lap) at (3.5,0) {Laptop del aula\\\scriptsize outbox en disco};
+  \node[aws] (api) at (7.2,0) {API Gateway\\\scriptsize + Lambda ingesta};
+  \node[aws] (sqs) at (10.7,0) {SQS FIFO\\\scriptsize reintenta};
+  \node[aws] (proc) at (14.2,0) {Lambda\\\scriptsize procesador};
+  \node[aws] (ddb) at (17.7,0) {DynamoDB\\\scriptsize PITR 35 días};
+
+  % fila 2: respaldos y desvíos
+  \node[aws] (s3) at (7.2,-2.6) {S3 versionado\\\scriptsize respaldos + snapshot};
+  \node[aws] (dlq) at (10.7,-2.6) {SQS DLQ\\\scriptsize tras 5 intentos};
+  \node[aws] (rep) at (17.7,-2.6) {DynamoDB\\\scriptsize réplica en otra región};
+
+  % fila 3: vigilancia y avisos
+  \node[aws] (ops) at (7.2,-5.2) {Lambda ops\\\scriptsize revisa latidos};
+  \node[aws] (cw) at (10.7,-5.2) {CloudWatch\\\scriptsize 4 alarmas};
+  \node[aws] (sns) at (14.2,-5.2) {SNS};
+  \node[box] (mail) at (17.7,-5.2) {Correo del\\responsable};
+
+  \draw[arr] (cel) -- node[lbl,above]{WebSocket} (lap);
+  \draw[arr] (lap) -- node[lbl,above]{escaneos} node[lbl,below]{y latidos} (api);
+  \draw[arr] (api) -- (sqs);
+  \draw[arr] (sqs) -- (proc);
+  \draw[arr] (proc) -- node[lbl,above]{sin} node[lbl,below]{duplicar} (ddb);
+  \draw[arr] (ddb) -- node[lbl,right]{copia} (rep);
+  \draw[arr] (sqs) -- node[lbl,right]{5 fallos} (dlq);
+  \draw[arr] (lap.south) |- node[lbl,above,pos=0.75]{respaldos} (s3.west);
+  \draw[arr] (dlq) -- (cw);
+  \draw[arr] (ops) -- node[lbl,above]{laptop} node[lbl,below]{caída} (cw);
+  \draw[arr] (cw) -- (sns);
+  \draw[arr] (sns) -- (mail);
+
+  % puntos de fallo (ver la tabla siguiente)
+  \node[falla] at (lap.north east) {1};
+  \node[falla] at (proc.north east) {2};
+  \node[falla] at (dlq.north east) {3};
+  \node[falla] at (lap.north west) {4};
+  \node[falla] at (s3.north east) {5};
+  \node[falla] at (ddb.north east) {6};
+\end{tikzpicture}}
+\caption{Cómo tolera fallos. Los círculos rojos marcan dónde puede fallar el sistema; cada fallo
+tiene un mecanismo que lo cubre y un aviso por correo cuando hace falta una persona.}
+\end{figure}
+
+\begin{table}[H]\centering
+\caption{Fallos del diagrama, qué los cubre y qué se midió en AWS}
+\small
+\begin{tabularx}{\linewidth}{c>{\raggedright\arraybackslash}p{3.2cm}X>{\raggedright\arraybackslash}p{3.0cm}}
+\toprule
+& \textbf{Fallo} & \textbf{Qué lo cubre} & \textbf{Medido}\\
+\midrule
+\nfallo{1} & Se corta el internet de la laptop & Outbox en disco (SQLite) y reintentos con espera creciente & \outProcesados/\outEscaneos{} escaneos, \outPerdidos{} perdidos\\
+\nfallo{2} & El procesador falla & SQS reintenta el mensaje; las escrituras condicionales evitan contar dos veces & \caosReintentados{} recuperados, \caosPerdidos{} perdidos\\
+\nfallo{3} & Un mensaje falla siempre & Pasa a la DLQ tras 5 intentos sin bloquear a otros alumnos, y avisa por correo & Alarma a los \venAlarmaSeg\,s\\
+\nfallo{4} & La laptop se apaga o se cuelga & Latido cada 30\,s; alarma si faltan 2 de 3 minutos & Alarma a los $\approx$\latAlarmaMin\,min\\
+\nfallo{5} & Se borra un archivo & S3 guarda todas las versiones y un snapshot diario & Restaurado en \bkSeg\,s\\
+\nfallo{6} & Datos dañados o región caída & PITR (volver a cualquier segundo) y réplica en otra región & \repCorto\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Respaldo y replicación}
+\begin{itemize}
+  \item \textbf{Réplica activa:} la nube calcula la asistencia en paralelo a la laptop; si la laptop
+        se pierde, la asistencia ya está en DynamoDB.
+  \item \textbf{Replicación:} DynamoDB, S3 y SQS guardan cada dato en 3 zonas de disponibilidad.
+        Además, la tabla de asistencia es una \emph{Global Table}: con una sola actualización del
+        stack se le añade una réplica en otra región. \repTexto
+  \item \textbf{Datos protegidos:} el bucket y la tabla de asistencia tienen
+        \texttt{DeletionPolicy: Retain}; sobreviven aunque se borre el stack.
+\end{itemize}
+
+\consola{c05_dynamodb_replica.png}{0.95}{DynamoDB \flecha\ tabla de asistencia \flecha\ Global tables: réplica
+activa en otra región.}
+
+\subsection{Corte de internet en la laptop (outbox)}
+Se usó el código real de sincronización de la laptop con una conexión que falla y un reinicio
+del proceso a mitad de la prueba.
+
+\begin{table}[H]\centering
+\caption{Escaneos durante un corte de internet}
+\begin{tabular}{lr}
+\toprule
+Escaneos generados (\outAlumnos{} alumnos) & \outEscaneos\\
+Pendientes en disco sin conexión & \outPendientes\\
+Pendientes después de reiniciar la laptop & \outPendientesReinicio\\
+Procesados en la nube al volver la conexión & \outProcesados\\
+Perdidos & \outPerdidos\\
+Alumnos en \emph{Presente} & \outPresentes\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Fallos aleatorios en el procesador (caos)}
+Con el parámetro del stack \texttt{ChaosFailureRate}, el \caosTasa\,\% de los escaneos falla en su
+primer intento. Al terminar la prueba, el parámetro vuelve a 0.
+
+\begin{table}[H]\centering
+\caption{Prueba de caos con \caosAlumnos{} alumnos}
+\begin{tabular}{lr}
+\toprule
+Escaneos enviados & \caosEnviados\\
+Escaneos procesados & \caosProcesados\\
+Recuperados por reintento automático & \caosReintentados\\
+Intentos máximos por escaneo & \caosIntentosMax\\
+Perdidos / enviados a la DLQ & \caosPerdidos{} / \caosDlq\\
+Alumnos en \emph{Presente} & \caosPresentes\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\caosNota
+
+\subsection{Mensaje envenenado (DLQ)}
+Se envió un escaneo que falla siempre, junto con los de un alumno sano.
+\begin{itemize}
+  \item \venSanoTexto
+  \item \venDlqTexto
+  \item \venOkTexto
+\end{itemize}
+
+\consola{c06_sqs_dlq_config.png}{0.95}{SQS \flecha\ cola FIFO \flecha\ Dead-letter queue: tras 5 recepciones
+fallidas, el mensaje pasa a la DLQ (configurado en la plantilla).}
+\consola{c07_dlq_mensaje.png}{0.95}{SQS \flecha\ DLQ \flecha\ Poll for messages: el escaneo dañado queda
+guardado para revisarlo, sin bloquear la cola principal.}
+\figura{04_dlq_alarma.png}{0.95}{Mensajes en la DLQ frente al umbral de la alarma (CloudWatch).}
+\captura{08_correo_dlq_alarma.png}{0.9}{Correo recibido: la alarma de la DLQ pasa a ALARM.}
+\captura{09_correo_dlq_ok.png}{0.9}{Correo recibido: la alarma de la DLQ vuelve a OK tras atender el mensaje.}
+
+\subsection{Caída de la laptop (latidos)}
+Una laptop simulada envió 3 latidos y luego dejó de responder sin apagarse de forma ordenada.
+\begin{itemize}
+  \item \texttt{/v1/health} la marcó como caída a los $\approx$\latDeteccion\,s del último latido (el margen es de 90\,s).
+  \item La alarma pasó a ALARM y envió el correo a los $\approx$\latAlarmaMin\,min. La espera es a propósito:
+        exige 2 de 3 minutos sin latido para no avisar por un latido perdido.
+  \item \latOkTexto
+\end{itemize}
+
+\consola{c08_eventbridge_reglas.png}{0.95}{EventBridge \flecha\ Rules: el vigilante de latidos corre cada
+minuto y el snapshot de la asistencia, una vez al día.}
+\consola{c09_alarmas.png}{0.95}{CloudWatch \flecha\ Alarms: la alarma \texttt{ips-cloud-laptop-sin-latido} en
+estado ALARM mientras la laptop está caída.}
+\figura{05_laptop_caida_alarma.png}{0.95}{Laptops sin latido frente al umbral de la alarma (CloudWatch).}
+\captura{10_correo_laptop_alarma.png}{0.9}{Correo recibido: alarma de laptop sin latido.}
+\captura{11_correo_laptop_ok.png}{0.9}{Correo recibido: la alarma vuelve a OK tras el apagado ordenado.}
+
+\subsection{Backups y recuperación}
+Se simuló un borrado accidental del radio-mapa y se recuperó desde la nube.
+
+\begin{table}[H]\centering
+\caption{Respaldos verificados}
+\begin{tabular}{ll}
+\toprule
+Radio-mapa antes del accidente & \bkAntes{} puntos\\
+Después del borrado accidental & \bkAccidente{} puntos\\
+Después de restaurar desde S3 & \bkDespues{} puntos, \bkIdentico\\
+Tiempo de restauración & \bkSeg\,s\\
+Versiones guardadas en S3 & \bkVersiones\\
+PITR de DynamoDB & \bkPitr\\
+Snapshot diario de la asistencia & \texttt{\bkSnapshot}\\
+Réplica en otra región & \repCorto\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\consola{c10_s3_versiones.png}{0.95}{S3 \flecha\ \texttt{backups/radio-map.json} \flecha\ Versions: cada respaldo
+del radio-mapa queda como una versión que se puede recuperar.}
+\consola{c11_dynamodb_pitr.png}{0.95}{DynamoDB \flecha\ tabla de asistencia \flecha\ Backups: recuperación a un
+punto en el tiempo (PITR) activada.}
+
+\subsection{Protocolo de emergencia}
+\begin{table}[H]\centering
+\caption{Qué hacer ante cada alarma}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{3.8cm}X}
+\toprule
+\textbf{Alarma o evento} & \textbf{Respuesta}\\
+\midrule
+Laptop sin latido & Si fue un apagado, reiniciar el servidor (el outbox reenvía lo pendiente). Si no vuelve:
+en otra laptop ejecutar \texttt{python cloud/restore\_from\_cloud.py}, arrancar el servidor y poner la IP nueva en
+los celulares.\\
+Escaneos en la DLQ & Ver el error en los logs del procesador, corregir y redesplegar; luego reprocesar con
+\emph{DLQ redrive} desde la consola de SQS.\\
+Cola atascada & El procesador está detenido: revisar sus errores en CloudWatch; los escaneos esperan en la cola
+hasta 4 días.\\
+Radio-mapa borrado & \texttt{restore\_from\_cloud.py --list} y \texttt{--version <ID>} para recuperar una versión
+anterior de S3.\\
+Asistencia corrupta & Restaurar la tabla de DynamoDB a cualquier segundo de los últimos 35 días (PITR) o usar
+el snapshot diario de S3.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\figura{07_sns_suscripcion_confirmada.png}{0.6}{Suscripción del correo a las alarmas (SNS) confirmada.}
+
+% =================================================================
+\section{Infraestructura como código}
+
+Toda la nube se crea, actualiza y borra con CloudFormation. Las Lambdas usan el rol existente
+\texttt{LabRole} de Learner Lab; las plantillas no crean roles IAM.
+
+\consola{c12_cloudformation_recursos.png}{0.95}{CloudFormation \flecha\ \texttt{ips-cloud} \flecha\ Resources:
+los recursos creados por la plantilla, todos en estado \texttt{CREATE\_COMPLETE} o \texttt{UPDATE\_COMPLETE}.}
+
+\begin{table}[H]\centering
+\caption{Los 36 recursos que crean las plantillas}
+\small
+\begin{tabular}{rl@{\hspace{1.5cm}}rl}
+\toprule
+\textbf{N.} & \textbf{Tipo de recurso} & \textbf{N.} & \textbf{Tipo de recurso}\\
+\midrule
+5 & \texttt{AWS::Logs::LogGroup}              & 2 & \texttt{AWS::S3::Bucket}\\
+4 & \texttt{AWS::CloudWatch::Alarm}           & 2 & \texttt{AWS::SQS::Queue}\\
+4 & \texttt{AWS::Lambda::Function}            & 1 & \texttt{AWS::ApiGatewayV2::Api}\\
+4 & \texttt{AWS::Lambda::Permission}          & 1 & \texttt{AWS::ApiGatewayV2::Stage}\\
+2 & \texttt{AWS::ApiGatewayV2::Integration}   & 1 & \texttt{AWS::CloudWatch::Dashboard}\\
+2 & \texttt{AWS::ApiGatewayV2::Route}         & 1 & \texttt{AWS::DynamoDB::GlobalTable}\\
+2 & \texttt{AWS::DynamoDB::Table}             & 1 & \texttt{AWS::Lambda::EventSourceMapping}\\
+2 & \texttt{AWS::Events::Rule}                & 1 & \texttt{AWS::SNS::Topic}\\
+  &                                           & 1 & \texttt{AWS::SNS::Subscription}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{lstlisting}[language=bash,caption={Despliegue, pruebas e informe}]
+python cloud/deploy.py deploy --email correo@unsa.edu.pe --replica   # crea o actualiza todo
+python cloud/prove.py all                                            # pruebas reales en AWS
+python cloud/informe.py                                              # cifras y graficas de este informe
+python cloud/deploy.py destroy --purge-data                          # borra todo
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Fragmento de \texttt{cloud/template.yaml}: cola FIFO con DLQ}]
+ScanQueue:
+  Type: AWS::SQS::Queue
+  Properties:
+    FifoQueue: true
+    DeduplicationScope: messageGroup
+    FifoThroughputLimit: perMessageGroupId
+    VisibilityTimeout: 30
+    RedrivePolicy:
+      deadLetterTargetArn: !GetAtt ScanDLQ.Arn
+      maxReceiveCount: 5
+\end{lstlisting}
+
+\end{document}

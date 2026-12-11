@@ -1,0 +1,89 @@
+% Generado por cloud/informe.py a partir de cloud/reports/ -- no editar a mano.
+% Informe base: prueba-20261210-2011.json
+% preflight: prueba-20261210-2011.json
+% scale: prueba-20261210-2011.json
+% outbox: prueba-20261210-2011.json
+% chaos: prueba-20261210-2011.json
+% poison: prueba-20261210-2011.json
+% backup: prueba-20261210-2011.json
+% heartbeat: prueba-20261210-2011.json
+% replica: prueba-20261210-2013.json
+\newcommand{\fechaPruebas}{10 de diciembre de 2026}
+\newcommand{\regionPruebas}{us-east-1}
+\newcommand{\limiteCuenta}{1\,000}
+\newcommand{\escAlumnosA}{30}
+\newcommand{\escEnviadosA}{240}
+\newcommand{\escProcesadosA}{240}
+\newcommand{\escPerdidosA}{0}
+\newcommand{\escProcMaxA}{7}
+\newcommand{\escTasaA}{47,0}
+\newcommand{\escPcincuentaA}{33,7}
+\newcommand{\escPnoventaA}{60,1}
+\newcommand{\escApiA}{734}
+\newcommand{\escReintentosA}{0}
+\newcommand{\escPresentesA}{30/30}
+\newcommand{\escAlumnosB}{300}
+\newcommand{\escEnviadosB}{2\,400}
+\newcommand{\escProcesadosB}{2\,400}
+\newcommand{\escPerdidosB}{0}
+\newcommand{\escProcMaxB}{16}
+\newcommand{\escTasaB}{74,8}
+\newcommand{\escPcincuentaB}{33,7}
+\newcommand{\escPnoventaB}{69,2}
+\newcommand{\escApiB}{1\,154}
+\newcommand{\escReintentosB}{0}
+\newcommand{\escPresentesB}{300/300}
+\newcommand{\escIngMaxB}{--}
+\newcommand{\capInstancias}{Instancias de Lambda en paralelo (CloudWatch). Con 300 alumnos hubo hasta 16 procesadores; al terminar la carga bajan solas. El pico siguiente es la prueba de caos.}
+\newcommand{\escConclusion}{Con 10 veces más carga, AWS pasó solo de 7 a 16 procesadores en paralelo, la latencia p95 de procesamiento pasó de 60,1 a 69,2\,ms y no se perdió ningún escaneo. El tope de 74,8 escaneos/s lo puso el cliente de prueba (una sola PC), no AWS: no hubo limitaciones ni reintentos.}
+\newcommand{\resumenEscala}{2\,400 escaneos sin pérdidas; AWS pasó solo de 7 a 16 procesadores en paralelo.}
+\newcommand{\resEscala}{\pasa}
+\newcommand{\outAlumnos}{6}
+\newcommand{\outEscaneos}{48}
+\newcommand{\outPendientes}{48}
+\newcommand{\outPendientesReinicio}{48}
+\newcommand{\outProcesados}{48}
+\newcommand{\outPerdidos}{0}
+\newcommand{\outPresentes}{6/6}
+\newcommand{\resumenOutbox}{La laptop guardó 48 escaneos en disco, sobrevivió a un reinicio y los envió al volver la conexión.}
+\newcommand{\resOutbox}{\pasa}
+\newcommand{\caosTasa}{30}
+\newcommand{\caosAlumnos}{40}
+\newcommand{\caosEnviados}{320}
+\newcommand{\caosProcesados}{320}
+\newcommand{\caosReintentados}{158}
+\newcommand{\caosIntentosMax}{2}
+\newcommand{\caosPerdidos}{0}
+\newcommand{\caosDlq}{0}
+\newcommand{\caosPresentes}{40/40}
+\newcommand{\caosNota}{Se reintentaron más del 30\,\% porque, para respetar el orden, cuando falla un escaneo también se devuelven los siguientes del mismo alumno (línea verde de la figura~\ref{fig:02_escaneos_procesados.png}).}
+\newcommand{\resumenCaos}{158 escaneos recuperados por reintento automático; 0 perdidos.}
+\newcommand{\resCaos}{\pasa}
+\newcommand{\venSanoTexto}{El alumno sano procesó sus 8 escaneos y terminó en \emph{Presente}: el error no lo bloqueó.}
+\newcommand{\venAlarmaSeg}{355}
+\newcommand{\venDlqTexto}{Tras 5 intentos fallidos, el escaneo pasó a la DLQ (a los 152\,s del envío) y la alarma saltó a los 355\,s, con su correo.}
+\newcommand{\venOkTexto}{Se inspeccionó el mensaje (6 recepciones) y se borró de la DLQ; después, la alarma volvió a OK.}
+\newcommand{\resumenVeneno}{Aislado en la DLQ sin bloquear a otros alumnos; saltó la alarma con su correo.}
+\newcommand{\resVeneno}{\pasa}
+\newcommand{\latDeteccion}{96}
+\newcommand{\latAlarmaSeg}{261}
+\newcommand{\latAlarmaMin}{4,3}
+\newcommand{\latOkTexto}{Tras un apagado ordenado, la alarma volvió a OK.}
+\newcommand{\resumenLatido}{Detectada a los $\approx$96\,s; correo de alarma a los $\approx$4,3\,min.}
+\newcommand{\resLatido}{\pasa}
+\newcommand{\bkAntes}{13}
+\newcommand{\bkAccidente}{0}
+\newcommand{\bkDespues}{13}
+\newcommand{\bkIdentico}{idéntico al original}
+\newcommand{\bkSeg}{2,1}
+\newcommand{\bkVersiones}{2}
+\newcommand{\bkPitr}{Activo: se puede volver a cualquier segundo}
+\newcommand{\bkSnapshot}{snapshots/attendance/2026/12/11/}
+\newcommand{\resumenBackup}{Restaurado idéntico desde S3 en 2,1\,s; PITR activo en DynamoDB.}
+\newcommand{\resBackup}{\pasa}
+\newcommand{\repRegion}{us-west-2}
+\newcommand{\repSeg}{3,4}
+\newcommand{\repTexto}{Un registro escrito en \texttt{us-east-1} apareció en la réplica (\texttt{us-west-2}) a los 3,4\,s.}
+\newcommand{\repCorto}{Réplica en 3,4\,s}
+\newcommand{\resumenReplica}{Un registro escrito en \texttt{us-east-1} apareció en \texttt{us-west-2} a los 3,4\,s.}
+\newcommand{\resReplica}{\pasa}

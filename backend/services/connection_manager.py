@@ -3,10 +3,16 @@ Gestor de Conexiones WebSocket en Tiempo Real.
 Administra canales aislados para las laptops de cada salón, los dispositivos móviles
 y el panel de control administrativo/auditoría.
 """
-from typing import Dict, Set, Any
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Dict, Set, Any
 import json
 import logging
-from fastapi import WebSocket
+
+# Solo para las anotaciones: importar FastAPI aquí lo arrastraba a todo `backend.services`, y la
+# réplica en la nube (Lambda) reutiliza esos servicios sin instalar FastAPI.
+if TYPE_CHECKING:
+    from fastapi import WebSocket
 
 logger = logging.getLogger("ips.connection_manager")
 

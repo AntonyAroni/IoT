@@ -211,6 +211,7 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
     try:
         while True:
             raw_text = await websocket.receive_text()
+            received_at = time.time()
             payload = json.loads(raw_text)
 
             # Extraer vector de lecturas Wi-Fi
@@ -344,6 +345,18 @@ async def ws_mobile_sensor(websocket: WebSocket, student_id: str):
             }
             await websocket.send_text(json.dumps(mobile_feedback))
             last_mobile_feedback = mobile_feedback
+
+            # 5.0 Réplica en la nube: el escaneo crudo (antes del Kalman), con la hora de llegada a
+            # la laptop como reloj. No bloquea: va a un outbox que otro hilo envía (cloud_sync.py).
+            app_state.cloud_sync.enqueue_scan({
+                "student_id": student_id,
+                "student_name": record.student_name,
+                "room_id": attendance_room_id,
+                "target_room_id": target_room_id,
+                "timestamp": received_at,
+                "readings": raw_readings,
+                "room_ap_rssi": room_ap_rssi,
+            })
 
             # 5.1 Escaneo con posición real: se guarda crudo (antes del Kalman) para reproducirlo
             # después con cada método de posicionamiento (calibration_tools/evaluate_field_scans.py).

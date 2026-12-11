@@ -1,0 +1,34 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  IPS EPCC - bucket de artefactos donde cloud/deploy.py sube el código de las Lambdas antes de
+  desplegar cloud/template.yaml (lo mismo que hace "aws cloudformation package").
+
+Resources:
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: borrar-paquetes-viejos
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+            ExpirationInDays: 90
+      Tags:
+        - Key: proyecto
+          Value: ips-epcc
+
+Outputs:
+  ArtifactsBucketName:
+    Value: !Ref ArtifactsBucket

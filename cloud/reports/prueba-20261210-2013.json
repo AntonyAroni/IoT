@@ -1,0 +1,15 @@
+{
+  "preflight": {
+    "api": "https://<api-id>.execute-api.us-east-1.amazonaws.com",
+    "region": "us-east-1",
+    "account_lambda_concurrency_limit": 1000,
+    "health_status": 200,
+    "radio_map_points": 13,
+    "passed": true
+  },
+  "replica": {
+    "replica_region": "us-west-2",
+    "replicated_after_s": 3.36,
+    "passed": true
+  }
+}

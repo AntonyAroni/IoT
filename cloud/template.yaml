@@ -1,0 +1,630 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  IPS EPCC - réplica en la nube, serverless: ingesta escalable y tolerante a fallos de los
+  escaneos Wi-Fi (API Gateway HTTP + Lambda + SQS FIFO con DLQ), asistencia en DynamoDB con PITR
+  (y réplica en otra región opcional), respaldos versionados en S3, vigilancia del latido de las
+  laptops y alarmas por correo (CloudWatch + SNS). Pensada para AWS Academy Learner Lab: todas las
+  Lambdas usan el rol existente LabRole y la plantilla no crea roles IAM.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: "Despliegue (lo rellena cloud/deploy.py)" }
+        Parameters: [ArtifactsBucket, CodeKey, ApiKey, LabRoleName]
+      - Label: { default: "Operación" }
+        Parameters: [AlertEmail, BuildingModel, HeartbeatTimeoutSeconds, EnableCrossRegionReplica]
+      - Label: { default: "Escalabilidad" }
+        Parameters: [ProcessorMaxConcurrency, ApiThrottleRate, ApiThrottleBurst]
+      - Label: { default: "Pruebas de tolerancia a fallos" }
+        Parameters: [ChaosFailureRate]
+
+Parameters:
+  ArtifactsBucket:
+    Type: String
+    Description: Bucket con el paquete de código de las Lambdas (stack bootstrap).
+  CodeKey:
+    Type: String
+    Description: Clave S3 del zip de las Lambdas.
+  ApiKey:
+    Type: String
+    NoEcho: true
+    MinLength: 24
+    Description: Clave que la laptop y las pruebas envían en la cabecera X-Api-Key.
+  LabRoleName:
+    Type: String
+    Default: LabRole
+    Description: Rol IAM preexistente de Learner Lab que asumen las Lambdas.
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Correo para las alarmas (hay que confirmar la suscripción). Vacío = sin correo.
+  BuildingModel:
+    Type: String
+    Default: epcc
+    AllowedValues: [epcc, sintetico]
+  HeartbeatTimeoutSeconds:
+    Type: Number
+    Default: 90
+    MinValue: 45
+    Description: Segundos sin latido para considerar caída una laptop (el latido es cada 30 s).
+  EnableCrossRegionReplica:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Réplica de la tabla de asistencia en la otra región permitida (us-east-1 <-> us-west-2).
+  ProcessorMaxConcurrency:
+    Type: Number
+    Default: 10
+    MinValue: 2
+    MaxValue: 1000
+    Description: >-
+      Máximo de instancias del procesador en paralelo. deploy.py lo ajusta al límite de
+      concurrencia de la cuenta para no dejar sin capacidad a la API.
+  ApiThrottleRate:
+    Type: Number
+    Default: 500
+    Description: Peticiones por segundo sostenidas que acepta la API (el resto recibe 429).
+  ApiThrottleBurst:
+    Type: Number
+    Default: 1000
+    Description: Ráfaga máxima de peticiones que acepta la API.
+  ChaosFailureRate:
+    Type: String
+    Default: "0"
+    AllowedPattern: '^(0(\.[0-9]+)?|1(\.0+)?)$'
+    Description: Fracción de mensajes cuyo primer intento falla a propósito (0 = apagado). Solo para pruebas.
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
+  ReplicateToOtherRegion: !Equals [!Ref EnableCrossRegionReplica, "true"]
+  InUsEast1: !Equals [!Ref "AWS::Region", us-east-1]
+
+Resources:
+  # ------------------------------------------------------------------ datos
+  DataBucket:
+    Type: AWS::S3::Bucket
+    # Los respaldos sobreviven aunque se borre el stack por error.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: conservar-versiones-anteriores-90-dias
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 90
+          - Id: snapshots-un-anio
+            Status: Enabled
+            Prefix: snapshots/
+            ExpirationInDays: 365
+      Tags:
+        - Key: proyecto
+          Value: ips-epcc
+
+  # Estado de asistencia por (aula, alumno). GlobalTable para poder añadir la réplica en otra
+  # región con una actualización en sitio, sin reemplazar la tabla. Con una sola región es una
+  # tabla normal, replicada en 3 zonas de disponibilidad por DynamoDB.
+  AttendanceTable:
+    Type: AWS::DynamoDB::GlobalTable
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: room_id
+          AttributeType: S
+        - AttributeName: student_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: room_id
+          KeyType: HASH
+        - AttributeName: student_id
+          KeyType: RANGE
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      Replicas:
+        - Region: !Ref "AWS::Region"
+          PointInTimeRecoverySpecification:
+            PointInTimeRecoveryEnabled: true
+          Tags:
+            - Key: proyecto
+              Value: ips-epcc
+        - !If
+          - ReplicateToOtherRegion
+          - Region: !If [InUsEast1, us-west-2, us-east-1]
+            PointInTimeRecoverySpecification:
+              PointInTimeRecoveryEnabled: true
+            Tags:
+              - Key: proyecto
+                Value: ips-epcc
+          - !Ref "AWS::NoValue"
+
+  # Un registro por escaneo procesado: la auditoría que demuestra "enviados = procesados".
+  ScanLogTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: run_id
+          AttributeType: S
+        - AttributeName: scan_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: run_id
+          KeyType: HASH
+        - AttributeName: scan_id
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+      Tags:
+        - Key: proyecto
+          Value: ips-epcc
+
+  StationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: station_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: station_id
+          KeyType: HASH
+      Tags:
+        - Key: proyecto
+          Value: ips-epcc
+
+  # ------------------------------------------------------------------ cola
+  ScanDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      MessageRetentionPeriod: 1209600  # 14 días para investigar y reprocesar
+      SqsManagedSseEnabled: true
+
+  # FIFO con grupo = alumno: orden por alumno, paralelismo entre alumnos. Modo de alto
+  # rendimiento (deduplicación y límite por grupo) para que no haya un techo global de 300 msg/s.
+  ScanQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      FifoQueue: true
+      DeduplicationScope: messageGroup
+      FifoThroughputLimit: perMessageGroupId
+      VisibilityTimeout: 30          # 3 veces el timeout del procesador
+      MessageRetentionPeriod: 345600 # 4 días: margen para una caída larga del procesador
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ScanDLQ.Arn
+        maxReceiveCount: 5
+
+  # ------------------------------------------------------------------ alertas
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: IPS EPCC alertas
+
+  AlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertEmail
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # ------------------------------------------------------------------ Lambdas
+  IngestLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-ingest"
+      RetentionInDays: 14
+
+  ProcessorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-processor"
+      RetentionInDays: 14
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-api"
+      RetentionInDays: 14
+
+  OpsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-ops"
+      RetentionInDays: 14
+
+  IngestFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: IngestLogGroup
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-ingest"
+      Description: POST /v1/scans - valida y encola escaneos en SQS FIFO
+      Runtime: python3.12
+      Handler: cloud_lambdas.ingest.handler
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabRoleName}"
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref CodeKey
+      MemorySize: 256
+      Timeout: 10
+      Environment:
+        Variables:
+          QUEUE_URL: !Ref ScanQueue
+          API_KEY: !Ref ApiKey
+
+  ProcessorFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ProcessorLogGroup
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-processor"
+      Description: Piso + WKNN + asistencia (mismo motor que la laptop) con estado en DynamoDB
+      Runtime: python3.12
+      Handler: cloud_lambdas.processor.handler
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabRoleName}"
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref CodeKey
+      MemorySize: 512
+      Timeout: 10
+      Environment:
+        Variables:
+          ATTENDANCE_TABLE: !Ref AttendanceTable
+          SCANLOG_TABLE: !Ref ScanLogTable
+          DATA_BUCKET: !Ref DataBucket
+          BUILDING_MODEL: !Ref BuildingModel
+          CHAOS_FAILURE_RATE: !Ref ChaosFailureRate
+          RADIO_MAP_KEY: backups/radio-map.json
+
+  ApiFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ApiLogGroup
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-api"
+      Description: Salud, latidos, asistencia y respaldos versionados
+      Runtime: python3.12
+      Handler: cloud_lambdas.api.handler
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabRoleName}"
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref CodeKey
+      MemorySize: 256
+      Timeout: 10
+      Environment:
+        Variables:
+          API_KEY: !Ref ApiKey
+          ATTENDANCE_TABLE: !Ref AttendanceTable
+          STATIONS_TABLE: !Ref StationsTable
+          DATA_BUCKET: !Ref DataBucket
+          HEARTBEAT_TIMEOUT_SECONDS: !Ref HeartbeatTimeoutSeconds
+
+  OpsFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: OpsLogGroup
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-ops"
+      Description: Vigilancia de latidos (cada minuto) y snapshot diario de la asistencia
+      Runtime: python3.12
+      Handler: cloud_lambdas.ops.handler
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${LabRoleName}"
+      Code:
+        S3Bucket: !Ref ArtifactsBucket
+        S3Key: !Ref CodeKey
+      MemorySize: 256
+      Timeout: 60
+      Environment:
+        Variables:
+          ATTENDANCE_TABLE: !Ref AttendanceTable
+          STATIONS_TABLE: !Ref StationsTable
+          DATA_BUCKET: !Ref DataBucket
+          HEARTBEAT_TIMEOUT_SECONDS: !Ref HeartbeatTimeoutSeconds
+
+  ProcessorEventSource:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt ScanQueue.Arn
+      FunctionName: !Ref ProcessorFunction
+      BatchSize: 10
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
+      ScalingConfig:
+        MaximumConcurrency: !Ref ProcessorMaxConcurrency
+
+  # ------------------------------------------------------------------ API HTTP
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub "${AWS::StackName}-api"
+      Description: API de la réplica en la nube del IPS EPCC
+      ProtocolType: HTTP
+
+  ApiAccessLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/apigateway/${AWS::StackName}-api"
+      RetentionInDays: 14
+
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingRateLimit: !Ref ApiThrottleRate
+        ThrottlingBurstLimit: !Ref ApiThrottleBurst
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogs.Arn
+        Format: '{"requestId":"$context.requestId","ip":"$context.identity.sourceIp","method":"$context.httpMethod","path":"$context.path","status":"$context.status","latencyMs":"$context.responseLatency","integrationError":"$context.integrationErrorMessage"}'
+
+  IngestIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt IngestFunction.Arn
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 10000
+
+  ApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ApiFunction.Arn
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 10000
+
+  ScansRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: POST /v1/scans
+      Target: !Sub "integrations/${IngestIntegration}"
+
+  OperationsRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: ANY /v1/{proxy+}
+      Target: !Sub "integrations/${ApiIntegration}"
+
+  IngestInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref IngestFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*"
+
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*"
+
+  # ------------------------------------------------------------------ tareas programadas
+  MonitorSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Vigila el latido de las laptops cada minuto
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+      Targets:
+        - Id: monitor
+          Arn: !GetAtt OpsFunction.Arn
+          Input: '{"task": "monitor"}'
+
+  MonitorInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref OpsFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt MonitorSchedule.Arn
+
+  SnapshotSchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Snapshot diario de la asistencia en S3 (00:00 hora de Lima)
+      ScheduleExpression: cron(0 5 * * ? *)
+      State: ENABLED
+      Targets:
+        - Id: snapshot
+          Arn: !GetAtt OpsFunction.Arn
+          Input: '{"task": "snapshot"}'
+
+  SnapshotInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref OpsFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt SnapshotSchedule.Arn
+
+  # ------------------------------------------------------------------ alarmas
+  StationDownAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-laptop-sin-latido"
+      AlarmDescription: >-
+        Una laptop de aula dejó de enviar latidos sin apagarse con normalidad. Protocolo de
+        emergencia: docs/TOLERANCIA_Y_ESCALABILIDAD.md, sección "Si se cae la laptop". Si el
+        vigilante deja de publicar datos durante 3 minutos, también salta (la falta de datos cuenta
+        como fallo).
+      Namespace: IPS/Cloud
+      MetricName: StationsDown
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 2
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  DlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-escaneos-en-dlq"
+      AlarmDescription: >-
+        Hay escaneos que fallaron 5 veces y quedaron en la cola de mensajes fallidos. Revisar el log
+        del procesador y reprocesar (redrive) cuando esté corregido.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt ScanDLQ.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  QueueBacklogAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-cola-atascada"
+      AlarmDescription: El escaneo más antiguo lleva más de 5 minutos en la cola. El procesamiento está detenido o saturado.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt ScanQueue.QueueName
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      Threshold: 300
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  Api5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${AWS::StackName}-api-errores-5xx"
+      AlarmDescription: La API devolvió más de 10 errores 5xx en 5 minutos.
+      Namespace: AWS/ApiGateway
+      MetricName: 5xx
+      Dimensions:
+        - Name: ApiId
+          Value: !Ref HttpApi
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  # ------------------------------------------------------------------ tablero
+  OperationsDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub "${AWS::StackName}-tablero"
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {"type": "alarm", "x": 0, "y": 0, "width": 24, "height": 3,
+             "properties": {"title": "Alarmas", "alarms": [
+               "${StationDownAlarm.Arn}", "${DlqAlarm.Arn}", "${QueueBacklogAlarm.Arn}", "${Api5xxAlarm.Arn}"]}},
+            {"type": "metric", "x": 0, "y": 3, "width": 12, "height": 6,
+             "properties": {"title": "Escaneos: encolados, procesados y reintentados", "region": "${AWS::Region}",
+               "stat": "Sum", "period": 60, "view": "timeSeries",
+               "metrics": [
+                 ["AWS/SQS", "NumberOfMessagesSent", "QueueName", "${ScanQueue.QueueName}", {"label": "Encolados"}],
+                 ["IPS/Cloud", "ScansProcessed", {"label": "Procesados"}],
+                 ["IPS/Cloud", "ScansRetried", {"label": "Procesados tras reintento"}],
+                 ["IPS/Cloud", "ScansReturnedToQueue", {"label": "Devueltos a la cola"}]]}},
+            {"type": "metric", "x": 12, "y": 3, "width": 12, "height": 6,
+             "properties": {"title": "Instancias en paralelo (escalado horizontal)", "region": "${AWS::Region}",
+               "stat": "Maximum", "period": 60, "view": "timeSeries",
+               "metrics": [
+                 ["AWS/Lambda", "ConcurrentExecutions", "FunctionName", "${ProcessorFunction}", {"label": "Procesador"}],
+                 ["AWS/Lambda", "ConcurrentExecutions", "FunctionName", "${IngestFunction}", {"label": "Ingesta"}]]}},
+            {"type": "metric", "x": 0, "y": 9, "width": 12, "height": 6,
+             "properties": {"title": "Cola principal y DLQ", "region": "${AWS::Region}",
+               "stat": "Maximum", "period": 60, "view": "timeSeries",
+               "metrics": [
+                 ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${ScanQueue.QueueName}", {"label": "En cola"}],
+                 ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${ScanDLQ.QueueName}", {"label": "En DLQ"}],
+                 ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", "${ScanQueue.QueueName}", {"label": "Edad del más antiguo (s)", "yAxis": "right"}]]}},
+            {"type": "metric", "x": 12, "y": 9, "width": 12, "height": 6,
+             "properties": {"title": "Latencia", "region": "${AWS::Region}", "period": 60, "view": "timeSeries",
+               "metrics": [
+                 ["IPS/Cloud", "EndToEndLatency", {"stat": "p50", "label": "API -> asistencia p50 (ms)"}],
+                 ["IPS/Cloud", "EndToEndLatency", {"stat": "p95", "label": "API -> asistencia p95 (ms)"}],
+                 ["AWS/ApiGateway", "Latency", "ApiId", "${HttpApi}", {"stat": "p95", "label": "API p95 (ms)"}]]}},
+            {"type": "metric", "x": 0, "y": 15, "width": 12, "height": 6,
+             "properties": {"title": "Lambdas: errores y limitación", "region": "${AWS::Region}",
+               "stat": "Sum", "period": 60, "view": "timeSeries",
+               "metrics": [
+                 ["AWS/Lambda", "Errors", "FunctionName", "${IngestFunction}", {"label": "Errores ingesta"}],
+                 ["AWS/Lambda", "Errors", "FunctionName", "${ProcessorFunction}", {"label": "Errores procesador"}],
+                 ["AWS/Lambda", "Throttles", "FunctionName", "${IngestFunction}", {"label": "Limitadas ingesta"}],
+                 ["AWS/Lambda", "Throttles", "FunctionName", "${ProcessorFunction}", {"label": "Limitadas procesador"}],
+                 ["AWS/ApiGateway", "4xx", "ApiId", "${HttpApi}", {"label": "API 4xx"}],
+                 ["AWS/ApiGateway", "5xx", "ApiId", "${HttpApi}", {"label": "API 5xx"}]]}},
+            {"type": "metric", "x": 12, "y": 15, "width": 12, "height": 6,
+             "properties": {"title": "Laptops de aula (latido)", "region": "${AWS::Region}",
+               "stat": "Maximum", "period": 60, "view": "timeSeries",
+               "metrics": [
+                 ["IPS/Cloud", "StationsActive", {"label": "Activas"}],
+                 ["IPS/Cloud", "StationsDown", {"label": "Caídas"}],
+                 ["IPS/Cloud", "MaxHeartbeatAgeSeconds", {"label": "Segundos desde el último latido", "yAxis": "right"}]]}}
+          ]
+        }
+
+Outputs:
+  ApiUrl:
+    Description: Base de la API (IPS_CLOUD_URL de la laptop)
+    Value: !GetAtt HttpApi.ApiEndpoint
+  DataBucketName:
+    Value: !Ref DataBucket
+  AttendanceTableName:
+    Value: !Ref AttendanceTable
+  ScanLogTableName:
+    Value: !Ref ScanLogTable
+  StationsTableName:
+    Value: !Ref StationsTable
+  ScanQueueUrl:
+    Value: !Ref ScanQueue
+  ScanDLQUrl:
+    Value: !Ref ScanDLQ
+  AlertTopicArn:
+    Value: !Ref AlertTopic
+  ProcessorFunctionName:
+    Value: !Ref ProcessorFunction
+  IngestFunctionName:
+    Value: !Ref IngestFunction
+  OpsFunctionName:
+    Value: !Ref OpsFunction
+  StationDownAlarmName:
+    Value: !Ref StationDownAlarm
+  DlqAlarmName:
+    Value: !Ref DlqAlarm
+  ReplicaRegion:
+    Value: !If [ReplicateToOtherRegion, !If [InUsEast1, us-west-2, us-east-1], "ninguna"]
+  DashboardUrl:
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=${AWS::StackName}-tablero"

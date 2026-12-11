@@ -1,0 +1,5 @@
+# Herramientas de la réplica en la nube: despliegue, pruebas en AWS e informe.
+# Requieren además las del servidor:  pip install -r backend/requirements.txt -r cloud/requirements.txt
+boto3>=1.34
+# Solo para las pruebas locales sin AWS (python -m unittest discover -s cloud/tests -p "test_*.py").
+moto[dynamodb,s3,sqs,sns,cloudwatch,events]>=5.0

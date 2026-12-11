@@ -23,6 +23,7 @@ from .services.navigation_engine import NavigationEngine
 from .services.attendance_tracker import AttendanceTrackerService
 from .services.connection_manager import ConnectionManager
 from .services.scan_recorder import GroundTruthScanRecorder
+from .services.cloud_sync import CloudSync
 from .api import (
     building_router,
     calibration_router,
@@ -96,6 +97,28 @@ class ApplicationState:
 
         # 5. Escaneos con posición real, para medir la precisión en campo
         self.scan_recorder = GroundTruthScanRecorder(config.server.scan_log_file)
+
+        # 6. Réplica en la nube (inerte sin IPS_CLOUD_URL). Ver backend/services/cloud_sync.py
+        self.cloud_sync = CloudSync(
+            config.cloud,
+            radio_map_path=config.server.radio_map_file,
+            attendance_path=config.server.attendance_log_file,
+            status_provider=self._cloud_status,
+        )
+
+    def _cloud_status(self) -> dict:
+        """Lo que la laptop cuenta de sí misma en cada latido a la nube."""
+        try:
+            rooms = sorted(self.connection_manager._laptop_rooms.keys())
+            mobiles = len(self.connection_manager._mobile_clients)
+        except RuntimeError:  # el diccionario cambió mientras se leía desde el otro hilo
+            rooms, mobiles = [], None
+        return {
+            "rooms_connected": rooms,
+            "mobiles_connected": mobiles,
+            "calibrated_points": len(self.radio_map_repo.get_all_entries()),
+            "building_model": config.server.building_model,
+        }
 
     def sync_room_position(self, room_id: str, center: Point2D = None, entrance: Point2D = None) -> bool:
         """Actualiza las coordenadas de un salón en el grafo topológico y en la jerarquía de pisos."""
@@ -175,7 +198,12 @@ async def lifespan(app: FastAPI):
     else:
         logger.info(" Canal móvil: ABIERTO, cualquier identificador es aceptado")
         logger.info("   (da de alta un dispositivo en POST /api/v1/devices/enroll para exigir token)")
+    if config.cloud.enabled:
+        logger.info(f" Réplica en la nube: {config.cloud.url} (estación {config.cloud.station_id})")
+    else:
+        logger.info(" Réplica en la nube: apagada (define IPS_CLOUD_URL para activarla)")
     logger.info("=======================================================")
+    app_state.cloud_sync.start()
 
     # Un IPS sin radio-mapa no falla: devuelve piso 1 y una posición por defecto para todos,
     # aparentando funcionar. Hay que avisar ruidosamente en lugar de degradar en silencio.
@@ -191,6 +219,8 @@ async def lifespan(app: FastAPI):
 
     # Volcar a disco lo que quede pendiente por el debounce de escritura.
     app_state.attendance_repo.flush()
+    # Después del flush, para que el último respaldo de la asistencia salga completo.
+    app_state.cloud_sync.stop()
     logger.info("Apagando servidor IPS...")
 
 app = FastAPI(
@@ -241,7 +271,8 @@ def health_check():
         "status": "healthy",
         "system": "IPS Multi-Floor Core",
         "floors": len(app_state.floors),
-        "calibrated_points": len(app_state.radio_map_repo.get_all_entries())
+        "calibrated_points": len(app_state.radio_map_repo.get_all_entries()),
+        "cloud": app_state.cloud_sync.status(),
     }
 
 @app.get("/apk", tags=["Mobile Client"])
