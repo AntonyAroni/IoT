@@ -127,6 +127,13 @@ misma Wi-Fi; la IP de la laptop (`ipconfig`) cambia de un día a otro.
 | `IPS_ALLOWED_ORIGINS` | vacío | Solo si el tablero se sirve desde otro dominio |
 | `IPS_WKNN_COMMON_APS` | apagado | Comparar solo redes en común (experimental, ver el plan) |
 | `IPS_WKNN_DEVICE_OFFSET` | apagado | Corregir el desfase de cada teléfono (experimental) |
+| `IPS_STORAGE` | `json` | `dynamodb` guarda radio-mapa, asistencia y padrón en DynamoDB (despliegue en AWS) |
+| `IPS_DYNAMO_RADIO_MAP_TABLE`, `IPS_DYNAMO_ATTENDANCE_TABLE`, `IPS_DYNAMO_STUDENTS_TABLE` | `ips-…` | Nombres de las tablas; los pone la plantilla de `infra/` |
+
+### En AWS
+
+`infra/cloudformation/ips-learner-lab.yaml` despliega el servidor en el Learner Lab de AWS Academy
+(EC2 + Docker, HTTPS con Caddy, DynamoDB). Pasos en [`infra/README.md`](infra/README.md).
 
 ### Seguridad
 

@@ -1,0 +1,14 @@
+.git
+venv
+**/__pycache__
+mobile_app
+trabajo_final_informe*
+supuesto avance
+*.pdf
+*.jpeg
+*.jpg
+*.zip
+data/planos
+data/field_captures
+data/attendance_log*.json
+data/devices.json

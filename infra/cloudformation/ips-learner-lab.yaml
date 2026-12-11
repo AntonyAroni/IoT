@@ -1,0 +1,186 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Servidor IPS y asistencia de la EPCC en AWS Academy Learner Lab: una instancia EC2 con Docker
+  y Caddy (HTTPS automático con un nombre sslip.io), IP elástica fija y tablas DynamoDB para el
+  radio-mapa, la asistencia y el padrón.
+
+# Pensada para los límites del Learner Lab:
+#  - No crea roles IAM (el lab no lo permite): la instancia usa el perfil existente LabInstanceProfile,
+#    que ya puede leer y escribir en DynamoDB.
+#  - Sin balanceador de carga, que cobra por hora: Caddy en la propia instancia da el HTTPS.
+#  - Las sesiones del lab detienen la instancia; al volver a arrancar, Docker relanza los
+#    contenedores solos y la IP elástica se mantiene, así que la dirección no cambia.
+#  - El servidor guarda estado en memoria (conexiones de los móviles), así que es UNA instancia.
+
+Parameters:
+  AdminToken:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Token de administrador (IPS_ADMIN_TOKEN). Lo piden el tablero y el calibrador.
+
+  InstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues: [t3.micro, t3.small, t3.medium]
+    Description: t3.small basta para un piso y una clase.
+
+  RepoUrl:
+    Type: String
+    Default: https://github.com/AntonyAroni/IoT.git
+  RepoBranch:
+    Type: String
+    Default: integracion/main-epcc
+
+  InstanceProfileName:
+    Type: String
+    Default: LabInstanceProfile
+    Description: Perfil de instancia existente del Learner Lab (no se pueden crear roles).
+
+  KeyName:
+    Type: String
+    Default: vockey
+    Description: Par de claves para SSH (en el Learner Lab existe "vockey"). Vacío para no usar SSH.
+  SshCidr:
+    Type: String
+    Default: 127.0.0.1/32
+    Description: Desde dónde se permite SSH. Por defecto cerrado; pon tu IP pública con /32.
+
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Conditions:
+  HasKeyName: !Not [!Equals [!Ref KeyName, ""]]
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Datos. Retain: borrar la pila no borra el radio-mapa ni la asistencia.
+  # ---------------------------------------------------------------------------
+  RadioMapTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: id, KeyType: HASH }
+
+  AttendanceTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: room_id, AttributeType: S }
+        - { AttributeName: student_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: room_id, KeyType: HASH }
+        - { AttributeName: student_id, KeyType: RANGE }
+
+  StudentsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: id, KeyType: HASH }
+
+  # ---------------------------------------------------------------------------
+  # Red y servidor
+  # ---------------------------------------------------------------------------
+  ServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Servidor IPS - HTTPS para moviles y tableros, HTTP solo para el certificado
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS y WSS }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: Certificado de Lets Encrypt y redireccion }
+        - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref SshCidr, Description: SSH de administracion }
+
+  ServerEip:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+
+  ServerInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfileName
+      KeyName: !If [HasKeyName, !Ref KeyName, !Ref AWS::NoValue]
+      SecurityGroupIds: [!GetAtt ServerSecurityGroup.GroupId]
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: { VolumeSize: 20, VolumeType: gp2 }   # el sandbox solo permite gp2 y hasta 35 GB
+      Tags:
+        - { Key: Name, Value: ips-asistencia-epcc }
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          dnf install -y docker git
+          systemctl enable --now docker
+
+          mkdir -p /opt/ips/data && cd /opt/ips
+          git clone --depth 1 --branch "${RepoBranch}" "${RepoUrl}" app
+          docker build -t ips-server app
+          chown 1000:1000 /opt/ips/data
+
+          # Configuración del servidor. El token solo vive en este fichero, legible por root.
+          cat > /opt/ips/ips.env <<'ENVFILE'
+          IPS_BUILDING_MODEL=epcc
+          IPS_STORAGE=dynamodb
+          IPS_DYNAMO_RADIO_MAP_TABLE=${RadioMapTable}
+          IPS_DYNAMO_ATTENDANCE_TABLE=${AttendanceTable}
+          IPS_DYNAMO_STUDENTS_TABLE=${StudentsTable}
+          IPS_ADMIN_TOKEN=${AdminToken}
+          IPS_DEVICE_REGISTRY_PATH=/data/devices.json
+          IPS_SCAN_LOG_PATH=/data/escaneos_con_posicion_real.jsonl
+          AWS_DEFAULT_REGION=${AWS::Region}
+          ENVFILE
+          chmod 600 /opt/ips/ips.env
+
+          # Caddy obtiene solo el certificado HTTPS para <ip>.sslip.io y reenvía también los
+          # WebSockets de los móviles y los tableros.
+          cat > /opt/ips/Caddyfile <<'CADDYFILE'
+          ${ServerEip}.sslip.io {
+            reverse_proxy ips:8000
+          }
+          CADDYFILE
+
+          docker network create ips || true
+          docker run -d --name ips --restart unless-stopped --network ips \
+            --env-file /opt/ips/ips.env -v /opt/ips/data:/data ips-server
+          docker run -d --name caddy --restart unless-stopped --network ips \
+            -p 80:80 -p 443:443 \
+            -v /opt/ips/Caddyfile:/etc/caddy/Caddyfile -v caddy_data:/data caddy:2
+
+  ServerEipAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ServerEip.AllocationId
+      InstanceId: !Ref ServerInstance
+
+Outputs:
+  ServerUrl:
+    Description: Dirección del servidor. En la app, "Cambiar IP" con esta URL completa (con https://).
+    Value: !Sub https://${ServerEip}.sslip.io
+  DashboardUrl:
+    Description: Tablero del aula S303 (cambia room= para otra aula).
+    Value: !Sub https://${ServerEip}.sslip.io/estacion/?room=S303
+  PublicIp:
+    Value: !Ref ServerEip
+  RadioMapTableName:
+    Value: !Ref RadioMapTable
+  AttendanceTableName:
+    Value: !Ref AttendanceTable
+  StudentsTableName:
+    Value: !Ref StudentsTable
